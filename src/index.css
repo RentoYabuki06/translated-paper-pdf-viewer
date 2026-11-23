@@ -715,7 +715,7 @@ footer {
   padding: 0 1rem;
 }
 
-/* メニュー(画面の切り替えと、開いた PDF の履歴)。画面の左端に重ねて出す。 */
+/* メニュー(画面の切り替えと、開いた PDF の履歴)。画面の左端に重ねて出す。横幅は、右端のつまみで変える(App.tsx)。 */
 .menu {
   position: fixed;
   top: 0;
@@ -723,16 +723,46 @@ footer {
   left: 0;
   z-index: 10;
   display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  width: 19rem;
   max-width: 85vw;
   box-sizing: border-box;
-  padding: 1rem;
-  overflow-y: auto;
   border-right: 1px solid var(--border);
   background: Canvas;
   box-shadow: 4px 0 16px rgb(0 0 0 / 0.12);
+}
+
+/* メニューの中身。長い場合は、この中で縦に送る。右端のつまみは、送っても動かない。 */
+.menu-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+/* 右端の、横幅を変えるつまみ。 */
+.menu-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.menu-resizer:hover,
+.menu-resizer:focus-visible,
+.menu.resizing .menu-resizer {
+  outline: none;
+  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 6px, transparent 6px);
+}
+
+/* ドラッグしている間は、文字が選ばれないようにする。 */
+.menu.resizing {
+  user-select: none;
 }
 
 .menu[hidden] {
