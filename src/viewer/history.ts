@@ -9,8 +9,10 @@
 export interface HistoryEntry {
   /** PDF を見分ける値。PDF.js が、ファイルの内容から求める(fingerprint)。 */
   id: string
-  /** 表示する名前。ファイルの名前、または arXiv:<ID>。 */
+  /** ファイルの名前、または arXiv:<ID>。題名が分からない間は、これを表示する。 */
   name: string
+  /** 論文の題名。1 ページ目の題名、または PDF に書かれた題名から取る。分からなければ持たない。 */
+  title?: string
   pages: number
   /** ファイルの大きさ(バイト)。 */
   bytes: number
@@ -46,6 +48,42 @@ export function formatTime(time: number): string {
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${two(date.getHours())}:${two(date.getMinutes())}`
 }
 
+/** 題名として出す文字数の上限。 */
+const MAX_TITLE_LENGTH = 300
+
+/**
+ * 1 ページ目から読み取った題名を、表示する形に整える。
+ * 数式の目印(<m1> など)と、末尾の脚注の記号を除く。語が残らない場合は null。
+ */
+export function cleanTitle(text: string): string | null {
+  const cleaned = text
+    .replace(/<m\d+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s*[*∗†‡§¶]+$/u, '')
+    .slice(0, MAX_TITLE_LENGTH)
+    .trim()
+  return /[\p{L}]{2}/u.test(cleaned) ? cleaned : null
+}
+
+/**
+ * PDF に書かれた題名(文書の情報の Title)を、表示する形に整える。
+ * 題名ではなく、ファイルの名前や、作ったソフトの名前が入っていることがある。それらは使わず、null を返す。
+ */
+export function cleanMetadataTitle(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const title = cleanTitle(value)
+  if (title === null || title.length < 8 || !title.includes(' ')) return null
+  if (/\.(pdf|docx?|tex|dvi|indd|ps)$/i.test(title)) return null
+  if (/^(microsoft word|untitled|arxiv:|doi:|https?:)/i.test(title)) return null
+  return title
+}
+
+/** 一覧に出す名前。題名が分かっていれば題名、分からなければファイルの名前。 */
+export function displayName(entry: HistoryEntry): string {
+  return entry.title ?? entry.name
+}
+
 const DATABASE_NAME = 'translated-paper-pdf-viewer-history'
 /** 一覧に出す情報。PDF のファイルとは別に置き、一覧を作るときに、ファイルを読まずに済ませる。 */
 const ENTRY_STORE = 'entries'
@@ -69,8 +107,13 @@ function finished(transaction: IDBTransaction): Promise<void> {
 export interface HistoryStore {
   /** 最後に開いた時刻の新しい順の一覧。 */
   list(): Promise<HistoryEntry[]>
-  /** PDF を履歴に入れる。同じ PDF がすでにあれば、置き換える。上限を超えた分は消す。 */
+  /**
+   * PDF を履歴に入れる。同じ PDF がすでにあれば、置き換える。上限を超えた分は消す。
+   * 渡した項目に題名が無く、すでにある項目に題名がある場合は、その題名を残す。
+   */
   save(entry: HistoryEntry, data: ArrayBuffer): Promise<void>
+  /** 題名を書き込む。履歴に無い PDF の場合は、何もしない。 */
+  setTitle(id: string, title: string): Promise<void>
   /** PDF のファイルを取り出す。無ければ undefined。 */
   load(id: string): Promise<ArrayBuffer | undefined>
   remove(id: string): Promise<void>
@@ -105,13 +148,23 @@ export const historyStore: HistoryStore = {
     const entries = transaction.objectStore(ENTRY_STORE)
     const files = transaction.objectStore(FILE_STORE)
     const done = finished(transaction)
-    entries.put(entry)
+    const existing = (await promisify(entries.get(entry.id))) as HistoryEntry | undefined
+    const title = entry.title ?? existing?.title
+    entries.put(title === undefined ? entry : { ...entry, title })
     files.put(data, entry.id)
     const all = (await promisify(entries.getAll())) as HistoryEntry[]
     for (const id of overflowIds(all)) {
       entries.delete(id)
       files.delete(id)
     }
+    await done
+  },
+  async setTitle(id, title) {
+    const transaction = (await database()).transaction(ENTRY_STORE, 'readwrite')
+    const entries = transaction.objectStore(ENTRY_STORE)
+    const done = finished(transaction)
+    const existing = (await promisify(entries.get(id))) as HistoryEntry | undefined
+    if (existing && existing.title !== title) entries.put({ ...existing, title })
     await done
   },
   async load(id) {

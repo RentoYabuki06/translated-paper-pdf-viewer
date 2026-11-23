@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatTime, MAX_HISTORY, overflowIds, sortEntries } from '../../src/viewer/history.ts'
+import { cleanMetadataTitle, cleanTitle, displayName, formatBytes, formatTime, MAX_HISTORY, overflowIds, sortEntries } from '../../src/viewer/history.ts'
 import type { HistoryEntry } from '../../src/viewer/history.ts'
 
 function entry(id: string, openedAt: number): HistoryEntry {
@@ -46,5 +46,38 @@ describe('formatBytes', () => {
 describe('formatTime', () => {
   it('年月日と、時刻を表す', () => {
     expect(formatTime(new Date(2026, 10, 7, 9, 5).getTime())).toBe('2026/11/7 09:05')
+  })
+})
+
+describe('cleanTitle', () => {
+  it('数式の目印と、末尾の脚注の記号を除く', () => {
+    expect(cleanTitle('Scaling  laws for <m1> models ∗')).toBe('Scaling laws for models')
+    expect(cleanTitle('A Study of Things†')).toBe('A Study of Things')
+  })
+
+  it('語が残らない場合は null', () => {
+    expect(cleanTitle('<m1> 12')).toBeNull()
+    expect(cleanTitle('')).toBeNull()
+  })
+})
+
+describe('cleanMetadataTitle', () => {
+  it('題名らしい文字列は、そのまま使う', () => {
+    expect(cleanMetadataTitle('Reasoning about molecules')).toBe('Reasoning about molecules')
+  })
+
+  it('ファイルの名前や、作ったソフトの名前は使わない', () => {
+    expect(cleanMetadataTitle('Microsoft Word - draft v3')).toBeNull()
+    expect(cleanMetadataTitle('paper_final.pdf')).toBeNull()
+    expect(cleanMetadataTitle('main.tex')).toBeNull()
+    expect(cleanMetadataTitle('jacs.6c12123')).toBeNull()
+    expect(cleanMetadataTitle(undefined)).toBeNull()
+  })
+})
+
+describe('displayName', () => {
+  it('題名が分かっていれば題名、分からなければファイルの名前', () => {
+    expect(displayName({ ...entry('a', 1), title: 'A Paper Title' })).toBe('A Paper Title')
+    expect(displayName(entry('a', 1))).toBe('a.pdf')
   })
 })

@@ -828,11 +828,15 @@ footer {
   border-color: var(--accent);
 }
 
+/* 題名は、2 行まで出す。入りきらない分は、省く。 */
 .history-name {
+  display: -webkit-box;
   overflow: hidden;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .history-remove,

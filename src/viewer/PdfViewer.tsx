@@ -19,7 +19,7 @@ import { candidateModelIds, loadKnownModels, rememberModel } from '../translate/
 import { ComparePanel } from './ComparePanel.tsx'
 import { useGlossary } from './glossaryContext.ts'
 import { clearPainterCache, paintRow } from './pagePainter.ts'
-import { formatBytes, formatTime, historyStore } from './history.ts'
+import { cleanMetadataTitle, cleanTitle, displayName, formatBytes, formatTime, historyStore } from './history.ts'
 import type { HistoryEntry } from './history.ts'
 import { PageView } from './PageView.tsx'
 import type { PageSize } from './PageView.tsx'
@@ -385,7 +385,17 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
       historyStore
         .save({ id, name, pages: document.numPages, bytes: copy.byteLength, openedAt: Date.now() }, copy)
         .then(() => historyStore.list())
-        .then(setHistory)
+        .then(async (entries) => {
+          setHistory(entries)
+          // 題名がまだ分からない PDF は、PDF に書かれた題名があれば、それを使う。
+          // 1 ページ目の題名が読み取れたら、あとで、そちらに置き換える。
+          if (entries.find((entry) => entry.id === id)?.title !== undefined) return
+          const metadata = await document.getMetadata().catch(() => null)
+          const title = cleanMetadataTitle((metadata?.info as { Title?: unknown } | undefined)?.Title)
+          if (title === null) return
+          await historyStore.setTitle(id, title)
+          setHistory(await historyStore.list())
+        })
         .catch((error: unknown) => console.warn('[history] PDF を履歴に入れられませんでした:', error))
     } catch (error) {
       if (sequence === openSequence.current) {
@@ -419,6 +429,26 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     },
     [openData],
   )
+
+  // 1 ページ目の題名が読み取れたら、履歴の項目に書き込む。
+  useEffect(() => {
+    if (!opened) return
+    const { id, session } = opened
+    let written: string | null = null
+    const check = () => {
+      const unit = session.getPage(1).rawUnits?.find((item) => item.kind === 'doc_title')
+      const title = unit ? cleanTitle(unit.source) : null
+      if (title === null || title === written) return
+      written = title
+      historyStore
+        .setTitle(id, title)
+        .then(() => historyStore.list())
+        .then(setHistory)
+        .catch((error: unknown) => console.warn('[history] 題名を履歴に書き込めませんでした:', error))
+    }
+    check()
+    return session.subscribe(check)
+  }, [opened])
 
   // 履歴の一覧を読む。
   useEffect(() => {
@@ -616,13 +646,14 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
               <ul>
                 {history.map((entry) => (
                   <li key={entry.id} className={opened?.id === entry.id ? 'current' : undefined}>
-                    <button type="button" className="history-open" onClick={() => openFromHistory(entry)} aria-current={opened?.id === entry.id ? 'true' : undefined}>
-                      <span className="history-name">{entry.name}</span>
+                    <button type="button" className="history-open" title={displayName(entry)} onClick={() => openFromHistory(entry)} aria-current={opened?.id === entry.id ? 'true' : undefined}>
+                      <span className="history-name">{displayName(entry)}</span>
                       <span className="status">
+                        {entry.title !== undefined && `${entry.name}・`}
                         {entry.pages} ページ・{formatBytes(entry.bytes)}・{formatTime(entry.openedAt)}
                       </span>
                     </button>
-                    <button type="button" className="history-remove" onClick={() => removeFromHistory(entry.id)} aria-label={`${entry.name} を履歴から消す`} title="履歴から消す(保存してある訳文は残ります)">
+                    <button type="button" className="history-remove" onClick={() => removeFromHistory(entry.id)} aria-label={`${displayName(entry)} を履歴から消す`} title="履歴から消す(保存してある訳文は残ります)">
                       ×
                     </button>
                   </li>
