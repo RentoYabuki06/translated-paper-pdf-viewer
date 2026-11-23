@@ -29,11 +29,16 @@ const DEFAULT_DESCENT = -0.2
  * フォント全体の高さの情報で範囲を決めると、実際より上にずれ、1 つ上の行の文字と判定されてしまう。
  *
  * 字形の範囲を測れる場合は、上端が低く下端が深い字形を「ぶら下がる字形」とし、測った範囲を使う。
- * 測れない場合は、フォント全体の上端が低いフォント(CMEX など)の文字と、根号の記号を、ぶら下がる字形とする。
+ * 測れない場合は、フォント全体の上端が低く、下端が深いフォント(CMEX など)の文字と、根号の記号を、ぶら下がる字形とする。
+ *
+ * 高さの情報が入っていないフォントは、上端も下端も 0 になる。本文のフォントでも起こる。
+ * 上端が低いことだけで判定すると、本文の行の範囲が基準線の下へずれるので、下端が深いことも条件にする。
  */
 const HANGING_MAX_ASCENT = 0.3
 const HANGING_MIN_DESCENT = 0.55
 const HANGING_FONT_ASCENT_LIMIT = 0.2
+/** ぶら下がる字形のフォントとみなす、下端の上限。ふつうのフォントの下端(-0.35 まで)より深い値。 */
+const HANGING_FONT_DESCENT_LIMIT = -0.35
 const HANGING_ASCENT = 0.05
 const HANGING_DESCENT = -1.0
 
@@ -67,12 +72,19 @@ export function verticalExtent(
     }
   }
   const ascent = font?.ascent
-  const fontHangs = ascent !== undefined && Number.isFinite(ascent) && ascent < HANGING_FONT_ASCENT_LIMIT
+  const fontDescent = font?.descent
+  const fontHangs =
+    ascent !== undefined &&
+    Number.isFinite(ascent) &&
+    ascent < HANGING_FONT_ASCENT_LIMIT &&
+    fontDescent !== undefined &&
+    fontDescent < HANGING_FONT_DESCENT_LIMIT
   const radical = run !== undefined && !measureInk && run.chars.length > 0 && run.chars.every((char) => char.text === '√')
   if (fontHangs || radical) return { ascent: HANGING_ASCENT, descent: HANGING_DESCENT }
   return {
     ascent: clampOr(ascent, 0.5, 1.0, DEFAULT_ASCENT),
-    descent: clampOr(font?.descent, -0.35, 0, DEFAULT_DESCENT),
+    // 下端が 0 のフォントは、高さの情報が入っていないとみなして、既定の値を使う。
+    descent: clampOr(font?.descent, -0.35, -0.01, DEFAULT_DESCENT),
   }
 }
 

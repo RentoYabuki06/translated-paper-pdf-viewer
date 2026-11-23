@@ -75,6 +75,16 @@ describe('verticalExtent', () => {
     expect(verticalExtent(FONTS.ex)).toEqual({ ascent: 0.05, descent: -1 })
   })
 
+  it('高さの情報が入っていない(上端も下端も 0 の)フォントは、ぶら下がる字形とせず、既定の値を使う', () => {
+    expect(verticalExtent({ name: 'ABCDEF+LMRoman10-Regular', ascent: 0, descent: 0 })).toEqual({ ascent: 0.8, descent: -0.2 })
+    const letter = { fontId: 'f1', chars: [{ text: 'a', x: 0, width: 5, fontChar: 'a' }] }
+    const measure = () => ({ ascent: 0.43, descent: 0.01, left: 0, right: 0.5 })
+    expect(verticalExtent({ name: 'ABCDEF+LMRoman10-Regular', ascent: 0, descent: 0 }, letter, measure)).toEqual({
+      ascent: 0.8,
+      descent: -0.2,
+    })
+  })
+
   it('字形の範囲を測れる場合は、上端が低く下端が深い字形を、ぶら下がる字形とする', () => {
     const radical = { fontId: 'sy', chars: [{ text: '√', x: 0, width: 8, fontChar: 'p' }] }
     const measure = () => ({ ascent: 0.04, descent: 0.96, left: 0, right: 0.8 })
