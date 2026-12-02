@@ -10,11 +10,14 @@
 
 import { historyStore, sortEntries } from '../viewer/history.ts'
 import type { HistoryEntry, HistoryStore } from '../viewer/history.ts'
-import { createSyncClient, getRemoteOnlyHistory, requestSync } from './manager.ts'
+import { readerStore } from '../reader/store.ts'
+import { createSyncClient, getRemoteOnlyHistory, getRemoteReaders, requestSync } from './manager.ts'
 
 /** 一覧に出す 1 件。remote が true の場合は、PDF のファイルが、この端末にまだ無い。 */
 export interface ListedHistoryEntry extends HistoryEntry {
   remote?: true
+  /** 「読みやすい表示」の記事のデータが、この端末か共有先にある場合に true。 */
+  reader?: true
 }
 
 export const syncedHistoryStore: Omit<HistoryStore, 'list'> & { list(): Promise<ListedHistoryEntry[]> } = {
@@ -34,7 +37,11 @@ export const syncedHistoryStore: Omit<HistoryStore, 'list'> & { list(): Promise<
           remote: true,
         }),
       )
-    return sortEntries([...local, ...remote])
+    const readers = new Set([
+      ...(await readerStore.listMeta().catch(() => [])).map((meta) => meta.id),
+      ...getRemoteReaders().map((item) => item.id),
+    ])
+    return sortEntries([...local, ...remote]).map((entry) => (readers.has(entry.id) ? { ...entry, reader: true as const } : entry))
   },
   async save(entry, data) {
     await historyStore.save(entry, data)
@@ -54,6 +61,7 @@ export const syncedHistoryStore: Omit<HistoryStore, 'list'> & { list(): Promise<
   },
   async remove(id) {
     await historyStore.remove(id)
+    await readerStore.remove(id).catch(() => undefined)
     const client = createSyncClient()
     if (!client) return
     await client.deleteHistory(id)

@@ -108,27 +108,45 @@ export class SyncClient {
     await this.json(`history/${encodeURIComponent(id)}`, 'DELETE')
   }
 
-  /** PDF のファイルを、断片に分けて送る。 */
-  async uploadFile(id: string, data: ArrayBuffer): Promise<void> {
+  /** データを断片に分けて送り、送り終えたことを知らせる。resource は、API のパスの先頭(files か reader)。 */
+  private async uploadChunks(resource: string, id: string, data: ArrayBuffer, extra: Record<string, unknown> = {}): Promise<void> {
     const chunks = splitChunks(data)
     for (const [index, chunk] of chunks.entries()) {
-      await this.request(`files/${encodeURIComponent(id)}/${index}`, {
+      await this.request(`${resource}/${encodeURIComponent(id)}/${index}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: chunk,
       })
     }
-    await this.json(`files/${encodeURIComponent(id)}/complete`, 'POST', { chunks: chunks.length })
+    await this.json(`${resource}/${encodeURIComponent(id)}/complete`, 'POST', { ...extra, chunks: chunks.length })
   }
 
-  /** PDF のファイルを、断片ごとに受け取って、つなぐ。 */
-  async downloadFile(id: string, chunks: number): Promise<ArrayBuffer> {
+  private async downloadChunks(resource: string, id: string, chunks: number): Promise<ArrayBuffer> {
     const parts: ArrayBuffer[] = []
     for (let index = 0; index < chunks; index += 1) {
-      const response = await this.request(`files/${encodeURIComponent(id)}/${index}`)
+      const response = await this.request(`${resource}/${encodeURIComponent(id)}/${index}`)
       parts.push(await response.arrayBuffer())
     }
     return joinChunks(parts)
+  }
+
+  /** PDF のファイルを、断片に分けて送る。 */
+  uploadFile(id: string, data: ArrayBuffer): Promise<void> {
+    return this.uploadChunks('files', id, data)
+  }
+
+  /** PDF のファイルを、断片ごとに受け取って、つなぐ。 */
+  downloadFile(id: string, chunks: number): Promise<ArrayBuffer> {
+    return this.downloadChunks('files', id, chunks)
+  }
+
+  /** 「読みやすい表示」の記事のデータを送る。createdAt は、データを作った時刻。 */
+  uploadReader(id: string, data: ArrayBuffer, createdAt: number): Promise<void> {
+    return this.uploadChunks('reader', id, data, { createdAt })
+  }
+
+  downloadReader(id: string, chunks: number): Promise<ArrayBuffer> {
+    return this.downloadChunks('reader', id, chunks)
   }
 
   async getDocument(name: string): Promise<RemoteDocument | null> {

@@ -42,6 +42,10 @@ export interface RemoteHistoryEntry {
   chunks: number
   /** 消した時刻。入っている場合は、消した PDF の記録。 */
   deletedAt?: number
+  /** 「読みやすい表示」の記事のデータを分けた数。0 の場合は、共有先に無い。 */
+  readerChunks: number
+  /** 記事のデータを作った時刻(ミリ秒)。無い場合は 0。 */
+  readerAt: number
 }
 
 /** 丸ごと置き換えるデータ(用語集)。 */

@@ -3,7 +3,10 @@ import { joinChunks, splitChunks } from '../../src/sync/api.ts'
 import type { HistoryUpload } from '../../src/sync/api.ts'
 import type { RemoteDocument, RemoteHistoryEntry, RemoteTranslation, TranslationPage } from '../../src/sync/protocol.ts'
 import { defaultBaseUrl, isSyncReady, normalizeSyncSettings } from '../../src/sync/settings.ts'
-import { INITIAL_CURSOR, needsUpload, syncGlossary, syncHistory, syncTranslations } from '../../src/sync/sync.ts'
+import { INITIAL_CURSOR, needsUpload, syncGlossary, syncHistory, syncReaders, syncTranslations } from '../../src/sync/sync.ts'
+import type { ReaderMeta, ReaderStore } from '../../src/reader/store.ts'
+import { READER_VERSION } from '../../src/reader/types.ts'
+import type { ReaderDocument } from '../../src/reader/types.ts'
 import type { CachedTranslation, TranslationCache } from '../../src/translate/cache.ts'
 import { overflowIds, sortEntries } from '../../src/viewer/history.ts'
 import type { HistoryEntry, HistoryStore } from '../../src/viewer/history.ts'
@@ -133,7 +136,7 @@ function entry(id: string, openedAt: number, title?: string): HistoryEntry {
 }
 
 function remoteEntry(id: string, openedAt: number, extra: Partial<RemoteHistoryEntry> = {}): RemoteHistoryEntry {
-  return { id, name: `${id}.pdf`, pages: 1, bytes: 3, openedAt, chunks: 1, ...extra }
+  return { id, name: `${id}.pdf`, pages: 1, bytes: 3, openedAt, chunks: 1, readerChunks: 0, readerAt: 0, ...extra }
 }
 
 function fakeHistoryServer(remote: RemoteHistoryEntry[]) {
@@ -222,6 +225,74 @@ describe('syncHistory', () => {
   it('ファイルが共有先に届いていない PDF は、一覧に出さない', async () => {
     const server = fakeHistoryServer([remoteEntry('pending', 10, { chunks: 0 })])
     expect(await syncHistory(server, memoryHistory([]))).toEqual([])
+  })
+})
+
+function readerDocument(id: string, createdAt: number): ReaderDocument {
+  return { version: READER_VERSION, id, createdAt, modelId: 'plamo-3-translate-2b-Q4_K_M', pages: 1, blocks: [] }
+}
+
+function memoryReaders(initial: ReaderDocument[]): ReaderStore & { documents: Map<string, ReaderDocument> } {
+  const documents = new Map(initial.map((document) => [document.id, document]))
+  return {
+    documents,
+    listMeta: () => Promise.resolve([...documents.values()].map((document): ReaderMeta => ({ id: document.id, createdAt: document.createdAt }))),
+    get: (id) => Promise.resolve(documents.get(id)),
+    put: (document) => {
+      documents.set(document.id, document)
+      return Promise.resolve()
+    },
+    remove: (id) => {
+      documents.delete(id)
+      return Promise.resolve()
+    },
+  }
+}
+
+describe('syncReaders', () => {
+  function server(remote: RemoteHistoryEntry[]) {
+    return {
+      uploads: [] as { id: string; createdAt: number; document: ReaderDocument }[],
+      listHistory: () => Promise.resolve(remote),
+      uploadReader(id: string, data: ArrayBuffer, createdAt: number) {
+        this.uploads.push({ id, createdAt, document: JSON.parse(new TextDecoder().decode(data)) as ReaderDocument })
+        return Promise.resolve()
+      },
+    }
+  }
+
+  it('この端末のほうが新しい記事のデータを送る', async () => {
+    const api = server([remoteEntry('new', 10), remoteEntry('newer', 10, { readerChunks: 1, readerAt: 50 }), remoteEntry('same', 10, { readerChunks: 1, readerAt: 100 })])
+    const store = memoryReaders([readerDocument('new', 100), readerDocument('newer', 100), readerDocument('same', 100)])
+
+    const available = await syncReaders(api, store)
+
+    expect(api.uploads.map((upload) => [upload.id, upload.createdAt])).toEqual([
+      ['new', 100],
+      ['newer', 100],
+    ])
+    expect(api.uploads[0]?.document).toEqual(readerDocument('new', 100))
+    expect(available).toEqual([])
+  })
+
+  it('共有先のほうが新しい、または、この端末に無いデータを返す。受け取るのは、開くときである', async () => {
+    const api = server([remoteEntry('missing', 10, { readerChunks: 3, readerAt: 50 }), remoteEntry('old', 10, { readerChunks: 2, readerAt: 200 }), remoteEntry('none', 10)])
+    const store = memoryReaders([readerDocument('old', 100)])
+
+    expect(await syncReaders(api, store)).toEqual([
+      { id: 'missing', chunks: 3, createdAt: 50 },
+      { id: 'old', chunks: 2, createdAt: 200 },
+    ])
+    expect(api.uploads).toEqual([])
+  })
+
+  it('共有先で消した PDF の記事のデータは、この端末からも消す。履歴に無い PDF のデータは、送らない', async () => {
+    const api = server([remoteEntry('gone', 10, { deletedAt: 500, chunks: 0 })])
+    const store = memoryReaders([readerDocument('gone', 100), readerDocument('unlisted', 100)])
+
+    expect(await syncReaders(api, store)).toEqual([])
+    expect([...store.documents.keys()]).toEqual(['unlisted'])
+    expect(api.uploads).toEqual([])
   })
 })
 

@@ -7,6 +7,7 @@
 import type { CachedTranslation, TranslationCache } from '../translate/cache.ts'
 import { normalizeRows } from '../translate/glossary.ts'
 import type { GlossaryEntry } from '../translate/pfml3.ts'
+import type { ReaderStore } from '../reader/store.ts'
 import type { HistoryEntry, HistoryStore } from '../viewer/history.ts'
 import type { SyncClient } from './api.ts'
 import { MAX_TRANSLATIONS_PER_REQUEST } from './protocol.ts'
@@ -112,6 +113,41 @@ export async function syncHistory(client: HistoryApi, store: HistoryStore): Prom
     }
   }
   return [...remote.values()].filter((entry) => entry.deletedAt === undefined && entry.chunks > 0 && !kept.has(entry.id))
+}
+
+type ReaderApi = Pick<SyncClient, 'listHistory' | 'uploadReader'>
+
+/** 共有先にある、「読みやすい表示」の記事のデータ。 */
+export interface RemoteReader {
+  id: string
+  chunks: number
+  createdAt: number
+}
+
+/**
+ * 「読みやすい表示」の記事のデータを突き合わせる。履歴を突き合わせたあとに呼ぶ(共有先に、履歴の行が要る)。
+ * - この端末のほうが新しいデータは、共有先へ送る。
+ * - 共有先で消した PDF のデータは、この端末からも消す。
+ *
+ * 返すのは、共有先のほうが新しい(または、この端末に無い)データの一覧。データは、開くときに受け取る。
+ */
+export async function syncReaders(client: ReaderApi, store: ReaderStore): Promise<RemoteReader[]> {
+  const local = new Map((await store.listMeta()).map((meta) => [meta.id, meta.createdAt]))
+  const available: RemoteReader[] = []
+  for (const entry of await client.listHistory()) {
+    const createdAt = local.get(entry.id)
+    if (entry.deletedAt !== undefined) {
+      if (createdAt !== undefined && createdAt <= entry.deletedAt) await store.remove(entry.id)
+      continue
+    }
+    if (createdAt !== undefined && createdAt > entry.readerAt) {
+      const document = await store.get(entry.id)
+      if (document) await client.uploadReader(entry.id, new TextEncoder().encode(JSON.stringify(document)).buffer as ArrayBuffer, document.createdAt)
+    } else if (entry.readerChunks > 0 && entry.readerAt > (createdAt ?? 0)) {
+      available.push({ id: entry.id, chunks: entry.readerChunks, createdAt: entry.readerAt })
+    }
+  }
+  return available
 }
 
 type DocumentApi = Pick<SyncClient, 'getDocument' | 'putDocument'>

@@ -152,10 +152,17 @@ interface HistoryRow {
   opened_at: number
   chunks: number
   deleted_at: number | null
+  reader_chunks: number
+  reader_at: number
+}
+
+/** 「読みやすい表示」の記事のデータを、file_chunks に置くときの id。 */
+function readerFileId(id: string): string {
+  return `reader:${id}`
 }
 
 async function listHistory(env: Env): Promise<Response> {
-  const { results } = await env.DB.prepare('SELECT id, name, title, pages, bytes, opened_at, chunks, deleted_at FROM history ORDER BY opened_at DESC').all<HistoryRow>()
+  const { results } = await env.DB.prepare('SELECT id, name, title, pages, bytes, opened_at, chunks, deleted_at, reader_chunks, reader_at FROM history ORDER BY opened_at DESC').all<HistoryRow>()
   const entries: RemoteHistoryEntry[] = results.map((row) => ({
     id: row.id,
     name: row.name,
@@ -165,6 +172,8 @@ async function listHistory(env: Env): Promise<Response> {
     openedAt: row.opened_at,
     chunks: row.chunks,
     ...(row.deleted_at === null ? {} : { deletedAt: row.deleted_at }),
+    readerChunks: row.reader_chunks,
+    readerAt: row.reader_at,
   }))
   return json({ entries })
 }
@@ -193,10 +202,13 @@ async function putHistory(env: Env, id: string, request: Request): Promise<Respo
          deleted_at = CASE WHEN history.deleted_at IS NOT NULL AND excluded.opened_at > history.deleted_at THEN NULL ELSE history.deleted_at END`,
     ).bind(id, name, title, pages, bytes, openedAt),
     env.DB.prepare(
-      `UPDATE history SET deleted_at = ?, chunks = 0 WHERE deleted_at IS NULL AND id IN (
+      `UPDATE history SET deleted_at = ?, chunks = 0, reader_chunks = 0, reader_at = 0 WHERE deleted_at IS NULL AND id IN (
          SELECT id FROM history WHERE deleted_at IS NULL ORDER BY opened_at DESC LIMIT -1 OFFSET ?)`,
     ).bind(Date.now(), HISTORY_LIMIT),
-    env.DB.prepare('DELETE FROM file_chunks WHERE id IN (SELECT id FROM history WHERE deleted_at IS NOT NULL)'),
+    env.DB.prepare(
+      `DELETE FROM file_chunks WHERE id IN (SELECT id FROM history WHERE deleted_at IS NOT NULL)
+         OR id IN (SELECT 'reader:' || id FROM history WHERE deleted_at IS NOT NULL)`,
+    ),
   ])
   const row = await env.DB.prepare('SELECT chunks, deleted_at FROM history WHERE id = ?').bind(id).first<Pick<HistoryRow, 'chunks' | 'deleted_at'>>()
   // chunks が 0 の場合、端末は、このあとで PDF のファイルを送る。
@@ -205,35 +217,55 @@ async function putHistory(env: Env, id: string, request: Request): Promise<Respo
 
 async function deleteHistory(env: Env, id: string): Promise<Response> {
   await env.DB.batch([
-    env.DB.prepare('UPDATE history SET deleted_at = ?, chunks = 0 WHERE id = ? AND deleted_at IS NULL').bind(Date.now(), id),
-    env.DB.prepare('DELETE FROM file_chunks WHERE id = ?').bind(id),
+    env.DB.prepare('UPDATE history SET deleted_at = ?, chunks = 0, reader_chunks = 0, reader_at = 0 WHERE id = ? AND deleted_at IS NULL').bind(Date.now(), id),
+    env.DB.prepare('DELETE FROM file_chunks WHERE id = ? OR id = ?').bind(id, readerFileId(id)),
   ])
   return json({ ok: true })
 }
 
-async function putChunk(env: Env, id: string, index: number, request: Request): Promise<Response> {
+/** 断片を書き込む。fileId は、file_chunks に置くときの id(PDF は履歴の id、記事のデータは readerFileId)。 */
+async function putChunk(env: Env, id: string, fileId: string, index: number, request: Request): Promise<Response> {
   const data = await request.arrayBuffer()
   if (data.byteLength === 0 || data.byteLength > MAX_CHUNK_BYTES) throw new HttpError(400, 'ファイルの断片の大きさが正しくありません。')
   const row = await env.DB.prepare('SELECT deleted_at FROM history WHERE id = ?').bind(id).first<Pick<HistoryRow, 'deleted_at'>>()
   if (!row || row.deleted_at !== null) throw new HttpError(404, '履歴に、この PDF がありません。')
-  await env.DB.prepare('INSERT INTO file_chunks (id, idx, data) VALUES (?, ?, ?) ON CONFLICT (id, idx) DO UPDATE SET data = excluded.data').bind(id, index, data).run()
+  await env.DB.prepare('INSERT INTO file_chunks (id, idx, data) VALUES (?, ?, ?) ON CONFLICT (id, idx) DO UPDATE SET data = excluded.data').bind(fileId, index, data).run()
+  return json({ ok: true })
+}
+
+/** 届いた断片の数を確かめ、余った断片(前に置いた、より大きいデータの残り)を消す文を返す。数が合わない場合は、エラーにする。 */
+async function checkChunks(env: Env, fileId: string, chunks: number): Promise<D1PreparedStatement> {
+  const stored = await env.DB.prepare('SELECT COUNT(*) AS count FROM file_chunks WHERE id = ? AND idx < ?').bind(fileId, chunks).first<{ count: number }>()
+  if (chunks === 0 || stored?.count !== chunks) throw new HttpError(409, '届いた断片の数が合いません。')
+  return env.DB.prepare('DELETE FROM file_chunks WHERE id = ? AND idx >= ?').bind(fileId, chunks)
+}
+
+/** 記事のデータの断片を、すべて送り終えたことを記録する。 */
+async function completeReader(env: Env, id: string, request: Request): Promise<Response> {
+  const body = await readJson(request)
+  const chunks = integer(body.chunks, 'chunks')
+  const createdAt = integer(body.createdAt, 'createdAt')
+  const cleanup = await checkChunks(env, readerFileId(id), chunks)
+  await env.DB.batch([
+    cleanup,
+    env.DB.prepare('UPDATE history SET reader_chunks = ?, reader_at = ? WHERE id = ? AND deleted_at IS NULL').bind(chunks, createdAt, id),
+  ])
   return json({ ok: true })
 }
 
 /** すべての断片を送り終えたことを記録する。数が合わない場合は、記録しない。 */
 async function completeFile(env: Env, id: string, request: Request): Promise<Response> {
   const chunks = integer((await readJson(request)).chunks, 'chunks')
-  const stored = await env.DB.prepare('SELECT COUNT(*) AS count FROM file_chunks WHERE id = ? AND idx < ?').bind(id, chunks).first<{ count: number }>()
-  if (chunks === 0 || stored?.count !== chunks) throw new HttpError(409, '届いた断片の数が合いません。')
+  const cleanup = await checkChunks(env, id, chunks)
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM file_chunks WHERE id = ? AND idx >= ?').bind(id, chunks),
+    cleanup,
     env.DB.prepare('UPDATE history SET chunks = ? WHERE id = ? AND deleted_at IS NULL').bind(chunks, id),
   ])
   return json({ ok: true })
 }
 
-async function getChunk(env: Env, id: string, index: number): Promise<Response> {
-  const row = await env.DB.prepare('SELECT data FROM file_chunks WHERE id = ? AND idx = ?').bind(id, index).first<{ data: ArrayBuffer | number[] }>()
+async function getChunk(env: Env, fileId: string, index: number): Promise<Response> {
+  const row = await env.DB.prepare('SELECT data FROM file_chunks WHERE id = ? AND idx = ?').bind(fileId, index).first<{ data: ArrayBuffer | number[] }>()
   if (!row) throw new HttpError(404, 'ファイルの断片がありません。')
   const data = row.data instanceof ArrayBuffer ? row.data : new Uint8Array(row.data)
   return new Response(data, { headers: { 'Content-Type': 'application/octet-stream' } })
@@ -285,11 +317,13 @@ async function route(request: Request, env: Env): Promise<Response> {
       if (method === 'DELETE') return deleteHistory(env, id)
     }
   }
-  if (resource === 'files' && id && extra !== undefined && parts.length === 3) {
-    if (extra === 'complete' && method === 'POST') return completeFile(env, id, request)
+  if ((resource === 'files' || resource === 'reader') && id && extra !== undefined && parts.length === 3) {
+    const reader = resource === 'reader'
+    if (extra === 'complete' && method === 'POST') return reader ? completeReader(env, id, request) : completeFile(env, id, request)
     const index = integer(Number(extra), 'index')
-    if (method === 'PUT') return putChunk(env, id, index, request)
-    if (method === 'GET') return getChunk(env, id, index)
+    const fileId = reader ? readerFileId(id) : id
+    if (method === 'PUT') return putChunk(env, id, fileId, index, request)
+    if (method === 'GET') return getChunk(env, fileId, index)
   }
   if (resource === 'documents' && id && parts.length === 2 && DOCUMENT_NAMES.includes(id)) {
     if (method === 'GET') return getDocument(env, id)

@@ -12,13 +12,15 @@
 
 import { openTranslationCache } from '../translate/cache.ts'
 import { loadGlossary, loadGlossaryUpdatedAt, saveGlossary } from '../translate/glossary.ts'
+import { isReaderDocument, readerStore } from '../reader/store.ts'
+import type { ReaderDocument } from '../reader/types.ts'
 import { historyStore } from '../viewer/history.ts'
 import { SyncClient } from './api.ts'
 import type { RemoteHistoryEntry } from './protocol.ts'
 import { isSyncReady, loadSyncSettings, saveSyncSettings } from './settings.ts'
 import type { SyncSettings } from './settings.ts'
-import { INITIAL_CURSOR, syncGlossary, syncHistory, syncTranslations } from './sync.ts'
-import type { SyncCursor } from './sync.ts'
+import { INITIAL_CURSOR, syncGlossary, syncHistory, syncReaders, syncTranslations } from './sync.ts'
+import type { RemoteReader, SyncCursor } from './sync.ts'
 
 export type SyncStatus =
   /** 共有しない設定、または、設定が足りない。 */
@@ -36,6 +38,8 @@ let settings: SyncSettings = loadSyncSettings()
 let status: SyncStatus = isSyncReady(settings) ? { phase: 'idle', lastSyncedAt: null, summary: null } : { phase: 'off' }
 /** 共有先にあって、この端末に無い PDF。 */
 let remoteOnly: RemoteHistoryEntry[] = []
+/** 共有先のほうが新しい(または、この端末に無い)、「読みやすい表示」の記事のデータ。 */
+let remoteReaders: RemoteReader[] = []
 let running: Promise<void> | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -75,6 +79,29 @@ export function getRemoteOnlyHistory(): readonly RemoteHistoryEntry[] {
   return remoteOnly
 }
 
+export function getRemoteReaders(): readonly RemoteReader[] {
+  return remoteReaders
+}
+
+/**
+ * 「読みやすい表示」の記事のデータを取り出す。共有先のほうが新しい場合は、受け取って、この端末にも保存する。
+ * どこにも無ければ undefined。
+ */
+export async function loadReaderDocument(id: string): Promise<ReaderDocument | undefined> {
+  const remote = remoteReaders.find((item) => item.id === id)
+  const client = createSyncClient()
+  if (remote && client) {
+    const data = await client.downloadReader(id, remote.chunks)
+    const document: unknown = JSON.parse(new TextDecoder().decode(data))
+    if (isReaderDocument(document)) {
+      await readerStore.put(document).catch(() => undefined)
+      remoteReaders = remoteReaders.filter((item) => item.id !== id)
+      return document
+    }
+  }
+  return readerStore.get(id)
+}
+
 export function createSyncClient(): SyncClient | null {
   return isSyncReady(settings) ? new SyncClient({ baseUrl: settings.baseUrl, token: settings.token }) : null
 }
@@ -83,6 +110,7 @@ export function updateSyncSettings(patch: Partial<SyncSettings>): void {
   settings = { ...settings, ...patch }
   saveSyncSettings(settings)
   remoteOnly = []
+  remoteReaders = []
   setStatus(isSyncReady(settings) ? { phase: 'idle', lastSyncedAt: null, summary: null } : { phase: 'off' })
   emit(dataListeners)
 }
@@ -121,6 +149,7 @@ async function run(client: SyncClient, baseUrl: string): Promise<void> {
     const before = (await historyStore.list()).length
     remoteOnly = await syncHistory(client, historyStore)
     const removed = before - (await historyStore.list()).length
+    remoteReaders = await syncReaders(client, readerStore)
 
     const glossary = await syncGlossary(client, { rows: loadGlossary(), updatedAt: loadGlossaryUpdatedAt() })
     if (glossary) saveGlossary(glossary.rows, glossary.updatedAt)
