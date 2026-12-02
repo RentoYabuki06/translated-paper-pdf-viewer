@@ -17,7 +17,7 @@ import type { ReaderDocument } from '../reader/types.ts'
 import { historyStore } from '../viewer/history.ts'
 import { SyncClient } from './api.ts'
 import type { RemoteHistoryEntry } from './protocol.ts'
-import { isSyncReady, loadSyncSettings, saveSyncSettings } from './settings.ts'
+import { applySyncLink, isSyncReady, loadSyncSettings, saveSyncSettings } from './settings.ts'
 import type { SyncSettings } from './settings.ts'
 import { INITIAL_CURSOR, syncGlossary, syncHistory, syncReaders, syncTranslations } from './sync.ts'
 import type { RemoteReader, SyncCursor } from './sync.ts'
@@ -33,6 +33,9 @@ export type SyncStatus =
 const DEBOUNCE_MS = 2000
 /** 画面を表示している間の、共有の間隔(ミリ秒)。 */
 const INTERVAL_MS = 60_000
+
+// 設定を渡すためのリンク(QR コード)で開いた場合は、先に、その設定を保存する。
+applySyncLink()
 
 let settings: SyncSettings = loadSyncSettings()
 let status: SyncStatus = isSyncReady(settings) ? { phase: 'idle', lastSyncedAt: null, summary: null } : { phase: 'off' }

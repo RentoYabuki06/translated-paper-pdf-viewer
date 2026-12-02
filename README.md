@@ -502,15 +502,34 @@ wllama は、この仕組みのブラウザでは、互換用の実行形式で�
 ```bash
 npx wrangler d1 create translated-paper-pdf-viewer   # データベースを作ります。表示された database_id を、wrangler.jsonc に書きます
 npm run db:migrate                                   # データベースに、表を作ります
-npx wrangler secret put SYNC_TOKEN                   # 合言葉を登録します。入力を求められるので、自分で決めた文字列を入れます
 npm run deploy
+npm run sync:setup -- --url <npm run deploy が表示した URL>   # 合言葉を作って、登録します
 ```
 
 合言葉は、共有先を使えるのが自分だけになるようにするための文字列です。
-推測されにくい、長い文字列にします。
 登録するまでは、共有先は、すべての依頼を断ります。
 
-アプリの側は、「端末の間の共有」の画面で設定します。共有する端末のすべてで、同じ設定をします。
+`npm run sync:setup` は、次のことを行います。合言葉の値は、画面に表示しません。
+
+- ランダムな合言葉(256 ビット)を作り、共有先に登録します(`wrangler secret put SYNC_TOKEN`)。
+- 共有先の URL と合言葉を、`.env.development.local` に書きます。このファイルは、Git で管理しません。
+- 次に `npm run dev` で開いたアプリ(`http://localhost:5173/`)は、この値を読み、共有を有効にします。画面での設定は要りません。
+
+合言葉を作り直す場合は、`npm run sync:setup -- --rotate` を実行します。作り直すと、スマホなどに渡した設定は、使えなくなります。QR コードで、渡し直します。
+合言葉を自分で決めたい場合は、`npx wrangler secret put SYNC_TOKEN` で登録し、下の画面で、URL と合言葉を入れます。
+
+スマホには、QR コードで設定を渡します。
+
+1. パソコンのアプリで、「端末の間の共有」の画面を開き、「QR コードを出す」を押します。
+2. スマホで、QR コードを読み取ります。置いた先のページが開き、共有先の URL と合言葉が、そのブラウザに保存されます。
+
+QR コードとリンクは、合言葉を含みます。人に見せたり、送ったりしないでください。
+合言葉は、リンクの `#` より後ろに入っています。ブラウザは、この部分をサーバーへ送りません。開いたあとは、アドレスの欄からも取り除かれます。
+iPhone のカメラで読み取ると、Safari で開きます。設定は、ブラウザごとに保存されます。Chrome で使う場合は、Chrome の QR コードの読み取りを使うか、「リンクをコピーする」で写したリンクを、Chrome で開きます。
+
+公開用のビルドには、合言葉は入りません。`npm run build:cloudflare` は、作ったファイルに合言葉が入っていないことを確かめ、入っていた場合は失敗します。
+
+「端末の間の共有」の画面の項目は、次のとおりです。
 
 | 項目 | 内容 |
 | --- | --- |
@@ -913,6 +932,7 @@ npm run probe:speed
 | `npm run build:cloudflare` | Cloudflare に置くための配布用のファイルを `dist/` に作ります(「インターネット上に置く」の節) |
 | `npm run deploy` | `npm run build:cloudflare` を実行してから、Cloudflare に置きます |
 | `npm run api` | 端末の間で共有するための API と、`dist/` の内容を、手元で動かします(`http://127.0.0.1:8787/`) |
+| `npm run sync:setup` | 端末の間の共有に使う合言葉を作り、共有先に登録します。値は `.env.development.local` に書きます |
 | `npm run db:migrate` | Cloudflare のデータベースに、表を作ります |
 | `npm test` | 単体テストを実行します |
 | `npm run model` | llama-server を起動します |

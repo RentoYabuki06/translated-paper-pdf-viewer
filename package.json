@@ -12,6 +12,7 @@
     "build:cloudflare": "tsc --noEmit && DEPLOY_TARGET=cloudflare vite build",
     "deploy": "npm run build:cloudflare && wrangler deploy",
     "api": "wrangler d1 migrations apply translated-paper-pdf-viewer --local && wrangler dev --port 8787",
+    "sync:setup": "node scripts/sync-setup.ts",
     "db:migrate": "wrangler d1 migrations apply translated-paper-pdf-viewer --remote",
     "preview": "vite preview",
     "test": "vitest run",
@@ -28,6 +29,7 @@
     "@wllama/wllama-compat": "^4.0.0",
     "onnxruntime-web": "^1.31.1",
     "pdfjs-dist": "^6.5.438",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

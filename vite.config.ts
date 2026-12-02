@@ -118,7 +118,14 @@ function finishCloudflareBuild(outDir: string): void {
   }
   const headerLines = Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`)
   writeFileSync(join(outDir, '_headers'), ['/*', ...headerLines, ''].join('\n'))
+  // 端末の間の共有の合言葉(npm run sync:setup が .env.development.local に書く)が、公開するファイルに入っていないことを確かめる。
+  // 合言葉は、開発用のサーバーだけが読む。ここで見つかった場合は、設定の誤りなので、公開の前に止める。
+  const secretFile = join(root, '.env.development.local')
+  const secret = existsSync(secretFile) ? /^VITE_SYNC_TOKEN=(.+)$/m.exec(readFileSync(secretFile, 'utf8'))?.[1]?.trim() : undefined
   for (const file of listFiles(outDir)) {
+    if (secret && /\.(js|mjs|html|css|json|map)$/.test(file) && readFileSync(file, 'utf8').includes(secret)) {
+      throw new Error(`公開するファイルに、共有の合言葉が入っています: ${file}`)
+    }
     if (/\/ort-wasm[\w.-]*\.wasm$/.test(file)) rmSync(file)
     else if (statSync(file).size > CLOUDFLARE_MAX_FILE_BYTES) {
       throw new Error(`Cloudflare Pages に置けない大きさのファイルがあります(25 MiB まで): ${file}`)

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { joinChunks, splitChunks } from '../../src/sync/api.ts'
 import type { HistoryUpload } from '../../src/sync/api.ts'
 import type { RemoteDocument, RemoteHistoryEntry, RemoteTranslation, TranslationPage } from '../../src/sync/protocol.ts'
-import { defaultBaseUrl, isSyncReady, normalizeSyncSettings } from '../../src/sync/settings.ts'
+import { buildSyncLink, defaultBaseUrl, isSyncReady, normalizeSyncSettings, parseSyncLink } from '../../src/sync/settings.ts'
 import { INITIAL_CURSOR, needsUpload, syncGlossary, syncHistory, syncReaders, syncTranslations } from '../../src/sync/sync.ts'
 import type { ReaderMeta, ReaderStore } from '../../src/reader/store.ts'
 import { READER_VERSION } from '../../src/reader/types.ts'
@@ -365,5 +365,26 @@ describe('共有の設定', () => {
     expect(isSyncReady({ ...ready, enabled: false })).toBe(false)
     expect(isSyncReady({ ...ready, token: '' })).toBe(false)
     expect(isSyncReady({ ...ready, baseUrl: 'example.workers.dev' })).toBe(false)
+  })
+})
+
+describe('設定を渡すためのリンク', () => {
+  it('作ったリンクから、合言葉を取り出せる', () => {
+    const token = 'aB3-_xyz/+= 記号'
+    const link = buildSyncLink({ baseUrl: 'https://example.workers.dev', token })
+    expect(link.startsWith('https://example.workers.dev/#sync=')).toBe(true)
+    expect(parseSyncLink(new URL(link).hash)).toBe(token)
+  })
+
+  it('合言葉は、サーバーへ送られる部分(パスと問い合わせ)には入らない', () => {
+    const url = new URL(buildSyncLink({ baseUrl: 'https://example.workers.dev', token: 'secret-token' }))
+    expect(url.pathname + url.search).toBe('/')
+  })
+
+  it('設定を渡すためのリンクでなければ、null を返す', () => {
+    expect(parseSyncLink('')).toBeNull()
+    expect(parseSyncLink('#section')).toBeNull()
+    expect(parseSyncLink('#sync=')).toBeNull()
+    expect(parseSyncLink('#sync=%E0%A4%A')).toBeNull()
   })
 })

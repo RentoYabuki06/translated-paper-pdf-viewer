@@ -2,10 +2,11 @@
  * 端末の間でデータを共有する設定の画面。共有先の URL と合言葉を入れ、共有の状態を確かめる。
  */
 
-import { useState, useSyncExternalStore } from 'react'
+import qrcode from 'qrcode-generator'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { SyncClient } from '../sync/api.ts'
 import { getSyncSettings, getSyncStatus, subscribeSyncStatus, syncNow, updateSyncSettings } from '../sync/manager.ts'
-import { isSyncReady } from '../sync/settings.ts'
+import { buildSyncLink, isSyncReady } from '../sync/settings.ts'
 import { formatTime } from './history.ts'
 
 type CheckState = { state: 'idle' } | { state: 'checking' } | { state: 'ok' } | { state: 'error'; message: string }
@@ -15,6 +16,17 @@ export function SyncPanel() {
   const status = useSyncExternalStore(subscribeSyncStatus, getSyncStatus)
   const [check, setCheck] = useState<CheckState>({ state: 'idle' })
   const ready = isSyncReady(settings)
+  /** 設定を渡すための QR コードを、出しているかどうか。合言葉を含むので、押すまでは出さない。 */
+  const [showLink, setShowLink] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const link = ready ? buildSyncLink(settings) : null
+  const qrSvg = useMemo(() => {
+    if (!link || !showLink) return null
+    const code = qrcode(0, 'M')
+    code.addData(link)
+    code.make()
+    return code.createSvgTag({ cellSize: 5, margin: 4, scalable: true })
+  }, [link, showLink])
 
   function update(patch: Parameters<typeof updateSyncSettings>[0]): void {
     updateSyncSettings(patch)
@@ -70,6 +82,37 @@ export function SyncPanel() {
           URL と合言葉を入れます。
         </p>
       </section>
+
+      {link && (
+        <section className="panel">
+          <strong>ほかの端末に、設定を渡す</strong>
+          <p className="status">
+            QR コードを、ほかの端末(スマホなど)で読み取ると、その端末に、共有先の URL と合言葉が入ります。QR コードとリンクは、合言葉を
+            含みます。人に見せたり、送ったりしないでください。
+          </p>
+          <div className="row">
+            <button type="button" onClick={() => setShowLink((current) => !current)}>
+              {showLink ? 'QR コードを隠す' : 'QR コードを出す'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(link).then(() => setCopied(true))
+              }}
+            >
+              {copied ? 'リンクをコピーしました' : 'リンクをコピーする'}
+            </button>
+          </div>
+          {/* QR コードは、このページの中で作る画像で、外部には送らない。 */}
+          {qrSvg && <div className="sync-qr" role="img" aria-label="設定を渡すための QR コード" dangerouslySetInnerHTML={{ __html: qrSvg }} />}
+          {showLink && (
+            <p className="status">
+              iPhone のカメラで読み取ると、Safari で開きます。Chrome で使う場合は、Chrome の QR コードの読み取り(Chrome
+              のアイコンを長押しして「QR コードをスキャン」)を使うか、「リンクをコピーする」で写したリンクを、Chrome で開きます。
+            </p>
+          )}
+        </section>
+      )}
 
       <section className="panel">
         <div className="row">

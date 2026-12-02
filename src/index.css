@@ -958,3 +958,17 @@ footer {
   padding: 0.15rem 0.5rem;
   font-size: 0.8rem;
 }
+
+/* 設定を渡すための QR コード。読み取りやすいよう、白い地に出す。 */
+.sync-qr {
+  width: 14rem;
+  max-width: 100%;
+  margin-top: 0.75rem;
+  background: #fff;
+}
+
+.sync-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
