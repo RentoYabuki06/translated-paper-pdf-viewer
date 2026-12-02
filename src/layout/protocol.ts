@@ -14,6 +14,8 @@ export interface InitRequest {
   /** モデルのファイルの SHA-256(16 進)。取得したファイルと一致しなければ使わない。 */
   modelSha256: string
   backend: LayoutBackend
+  /** CPU の計算に使うスレッドの数。null の場合は、端末の CPU の数に合わせる。 */
+  threads: number | null
   /** ONNX Runtime Web の WebAssembly のファイルを置いた URL(末尾はスラッシュ)。 */
   wasmBase: string
 }

@@ -21,6 +21,17 @@ import { useGlossary } from './glossaryContext.ts'
 import { clearPainterCache, paintRow } from './pagePainter.ts'
 import { getEngineState, isEngineModelCached } from '../translate/browserEngine.ts'
 import { BROWSER_MODEL_FILE_SIZES, browserEngineConfig } from '../translate/settings.ts'
+import {
+  chooseConfig,
+  clearAttempt,
+  clearCrashed,
+  configLadder,
+  describeConfig,
+  isAppleMobile,
+  loadCrashed,
+  markAttempt,
+  takeCrashedAttempt,
+} from '../layout/attempts.ts'
 import { subscribeSyncData } from '../sync/manager.ts'
 import { syncedHistoryStore as historyStore } from '../sync/syncedHistory.ts'
 import type { ListedHistoryEntry } from '../sync/syncedHistory.ts'
@@ -171,6 +182,8 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
   const [dragging, setDragging] = useState(false)
   const [backend, setBackend] = useState<LayoutBackend>('webgpu')
   const [detectorState, setDetectorState] = useState<DetectorState>({ state: 'off' })
+  /** レイアウト検出の動かし方を変えた場合の、利用者への知らせ。 */
+  const [detectorNote, setDetectorNote] = useState<string | null>(null)
   const [showTranslations, setShowTranslations] = useState(true)
   /** true のとき、原文のページを左、訳文を重ねたページを右に、並べて表示する。 */
   const [sideBySide, setSideBySide] = useState(false)
@@ -231,16 +244,39 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     openedRef.current?.session.setDetector(null)
     detectorRef.current?.dispose()
     detectorRef.current = null
-    setDetectorState({ state: 'loading', loaded: 0, total: MODEL_BYTES })
-    try {
-      const detector = await LayoutDetector.create(backend, (loaded, total) =>
-        setDetectorState({ state: 'loading', loaded, total }),
+    // 前回、検出の途中でページが閉じていた場合は、その動かし方を避けて、より軽い動かし方を試す(layout/attempts.ts)。
+    const crashedAttempt = takeCrashedAttempt()
+    const ladder = configLadder(backend, isAppleMobile(navigator.userAgent, navigator.maxTouchPoints))
+    const config = chooseConfig(ladder, loadCrashed())
+    if (crashedAttempt) {
+      const stage = crashedAttempt.stage === 'init' ? 'モデルの読み込み' : '最初のページの検出'
+      setDetectorNote(
+        `前回は、レイアウト検出(${describeConfig(crashedAttempt.config)})の${stage}の途中で、ページが閉じました。` +
+          (config ? `今回は、${describeConfig(config)}で試します。` : ''),
       )
+    }
+    if (!config) {
+      // 次に押したときは、もう一度、先頭の候補から試す。
+      clearCrashed()
+      setDetectorState({
+        state: 'error',
+        message: 'この端末では、どの動かし方でも、レイアウト検出の途中でページが閉じました。メモリが足りない可能性があります。',
+      })
+      return null
+    }
+    setDetectorState({ state: 'loading', loaded: 0, total: MODEL_BYTES })
+    markAttempt({ config, stage: 'init' })
+    try {
+      const detector = await LayoutDetector.create(config, (loaded, total) => setDetectorState({ state: 'loading', loaded, total }))
+      // 最初のページの検出が終わるまでは、記録を残す。読み込みではなく、検出でページが閉じる場合があるためである。
+      markAttempt({ config, stage: 'detect' })
       detectorRef.current = detector
       openedRef.current?.session.setDetector(detector)
       setDetectorState({ state: 'ready', detector })
       return detector
     } catch (error) {
+      // エラーを受け取れた場合は、ページは閉じていない。
+      clearAttempt()
       setDetectorState({ state: 'error', message: messageOf(error) })
       return null
     }
@@ -250,6 +286,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     openedRef.current?.session.setDetector(null)
     detectorRef.current?.dispose()
     detectorRef.current = null
+    clearAttempt()
     setDetectorState({ state: 'off' })
     // 翻訳単位を捨てるので、訳文を比べる画面も閉じる。
     setCompare({ state: 'closed' })
@@ -548,6 +585,16 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     opened ? opened.session.getProgress : noProgress,
   )
   const times = progress.detectTimes
+  const detectedPages = times.length
+  // 最初のページの検出が終わったら、「これから試す動かし方」の記録を消す。ページが閉じなかった、ということである。
+  useEffect(() => {
+    if (detectedPages > 0) clearAttempt()
+  }, [detectedPages])
+  // ページを自分で閉じた場合や、読み込み直した場合は、ページが閉じた(落ちた)とはみなさない。
+  useEffect(() => {
+    window.addEventListener('pagehide', clearAttempt)
+    return () => window.removeEventListener('pagehide', clearAttempt)
+  }, [])
   const detector = detectorState.state === 'ready' ? detectorState.detector : null
   const hasTranslations = progress.done > 0 || progress.failed > 0 || progress.kept > 0
   /** 翻訳を始めたあとで、用語集が変わっている場合に true。 */
@@ -583,6 +630,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
       </span>,
     )
   }
+  if (detectorNote) statusNodes.push(<span key="detector-note">{detectorNote} </span>)
   if (detectorState.state === 'error') {
     statusNodes.push(
       <span key="detector-error" className="error">

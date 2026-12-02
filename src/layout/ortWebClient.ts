@@ -5,6 +5,7 @@
 import { INPUT_SIZE } from './protocol.ts'
 import type { InitRequest, RunRequest, WorkerResponse } from './protocol.ts'
 import { parseRegions, ROW_LENGTH } from './parse.ts'
+import type { LayoutConfig } from './attempts.ts'
 import type { LayoutBackend, LayoutResult } from './types.ts'
 
 /**
@@ -46,7 +47,7 @@ export class LayoutDetector {
    * ワーカーを起動し、モデルを読み込む。
    * 初回はモデルのファイル(約 130 MB)を取得する。2 回目以降は、ブラウザに保存したものを使う。
    */
-  static create(backend: LayoutBackend, onProgress?: (loaded: number, total: number) => void): Promise<LayoutDetector> {
+  static create(config: LayoutConfig, onProgress?: (loaded: number, total: number) => void): Promise<LayoutDetector> {
     const worker = new Worker(new URL('./ortWeb.worker.ts', import.meta.url), { type: 'module' })
     return new Promise((resolve, reject) => {
       function fail(message: string): void {
@@ -69,7 +70,8 @@ export class LayoutDetector {
         type: 'init',
         modelUrl: MODEL_URL,
         modelSha256: MODEL_SHA256,
-        backend,
+        backend: config.backend,
+        threads: config.threads,
         // Cloudflare Pages 向けのビルドでは、CDN から読む(vite.config.ts の ortWasmBase)。
         wasmBase: __ORT_WASM_BASE__ ?? new URL(`${import.meta.env.BASE_URL}ort/`, location.href).href,
       }

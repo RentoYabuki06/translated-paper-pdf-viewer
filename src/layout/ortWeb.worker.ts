@@ -26,6 +26,22 @@ async function readWithProgress(response: Response): Promise<ArrayBuffer> {
   const total = header ? Number(header) : null
   if (!response.body) return response.arrayBuffer()
   const reader = response.body.getReader()
+  // 大きさが分かっている場合は、はじめに 1 つの領域を確保して、届いた順に書き込む。
+  // 届いた断片をためてからつなぐと、一時的に、ファイルの 2 倍のメモリを使う。スマホでは、それが足りなくなる。
+  if (total !== null && total > 0) {
+    const data = new Uint8Array(total)
+    let loaded = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (loaded + value.length > total) throw new Error('モデルのファイルが、知らされた大きさより大きいです')
+      data.set(value, loaded)
+      loaded += value.length
+      post({ type: 'progress', loaded, total })
+    }
+    if (loaded !== total) throw new Error('モデルのファイルの取得が、途中で終わりました')
+    return data.buffer
+  }
   const chunks: Uint8Array[] = []
   let loaded = 0
   for (;;) {
@@ -60,14 +76,15 @@ async function loadModel(url: string, sha256: string): Promise<ArrayBuffer> {
   if (actual !== sha256) {
     throw new Error(`取得したモデルのハッシュ値が一致しません(${actual.slice(0, 16)}…)`)
   }
-  await cache?.put(url, new Response(data.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } })).catch(() => undefined)
+  // Response は、渡したデータを自分で複製する。ここで先に複製すると、メモリを余分に使う。
+  await cache?.put(url, new Response(data, { headers: { 'Content-Type': 'application/octet-stream' } })).catch(() => undefined)
   return data
 }
 
 async function init(request: InitRequest): Promise<void> {
   ort.env.wasm.wasmPaths = request.wasmBase
   // SharedArrayBuffer が使えない場合(応答ヘッダーが無い場合)は、1 スレッドで動く。
-  const threads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1
+  const threads = self.crossOriginIsolated ? (request.threads ?? Math.min(8, navigator.hardwareConcurrency || 4)) : 1
   ort.env.wasm.numThreads = threads
 
   const model = await loadModel(request.modelUrl, request.modelSha256)
