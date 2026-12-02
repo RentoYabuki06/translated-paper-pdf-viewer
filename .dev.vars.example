@@ -1,0 +1,3 @@
+# 手元で API を動かす(npm run api)ときの合言葉。このファイルを .dev.vars という名前で複製して使う。
+# 公開した API の合言葉は、ここには書かない。npx wrangler secret put SYNC_TOKEN で登録する。
+SYNC_TOKEN=local-test-token

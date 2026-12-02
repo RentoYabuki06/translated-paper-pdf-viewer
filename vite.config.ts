@@ -1,4 +1,4 @@
-import { cpSync, createReadStream, existsSync, statSync } from 'node:fs'
+import { cpSync, createReadStream, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
@@ -9,6 +9,19 @@ const root = dirname(fileURLToPath(import.meta.url))
 const pdfjsRoot = join(root, 'node_modules/pdfjs-dist')
 
 const ortRoot = join(root, 'node_modules/onnxruntime-web/dist')
+
+/**
+ * Cloudflare Pages に置くためのビルドかどうか(npm run build:cloudflare)。
+ *
+ * Pages は、1 ファイルが 25 MiB までである。ONNX Runtime Web の WebAssembly の本体(約 29 MB)は置けないので、
+ * このビルドでは、同じ版のファイルを jsDelivr(npm のパッケージを配る CDN)から読む。
+ */
+const forCloudflare = process.env.DEPLOY_TARGET === 'cloudflare'
+const CLOUDFLARE_MAX_FILE_BYTES = 25 * 1024 * 1024
+const ortVersion = (JSON.parse(readFileSync(join(root, 'node_modules/onnxruntime-web/package.json'), 'utf8')) as { version: string })
+  .version
+/** ONNX Runtime Web のファイルを読む先。null の場合は、このアプリと同じ配信元の /ort/ から読む。 */
+const ortWasmBase = forCloudflare ? `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ortVersion}/dist/` : null
 
 /**
  * ライブラリが実行時に読むファイルの置き場所。
@@ -42,10 +55,13 @@ const CONTENT_TYPES: Record<string, string> = {
  */
 function libraryAssets(): Plugin {
   let outDir = join(root, 'dist')
+  /** ビルドの最中かどうか。テスト(vitest)もこの設定を読むが、そのときは、ビルドの出力に手を入れない。 */
+  let building = false
   return {
     name: 'library-assets',
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir)
+      building = config.command === 'build' && !process.env.VITEST
     },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
@@ -61,7 +77,9 @@ function libraryAssets(): Plugin {
       })
     },
     closeBundle() {
+      if (!building) return
       for (const mount of ASSET_MOUNTS) {
+        if (forCloudflare && mount.base === '/ort/') continue
         cpSync(mount.source, join(outDir, mount.base), {
           recursive: true,
           filter: (source) => {
@@ -73,7 +91,38 @@ function libraryAssets(): Plugin {
           },
         })
       }
+      if (forCloudflare) finishCloudflareBuild(outDir)
     },
+  }
+}
+
+function listFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name)
+    return entry.isDirectory() ? listFiles(path) : [path]
+  })
+}
+
+/**
+ * Cloudflare Pages 向けに、ビルドの出力を整える。
+ * - 応答ヘッダーを指定するファイル(_headers)を書く。
+ * - バンドラーが複製した ONNX Runtime Web の WebAssembly を消す。実行時には CDN から読むので、使わない。
+ * - それでも上限を超えるファイルが残っていたら、ビルドを失敗させる。置けないファイルを、公開の前に見つけるためである。
+ */
+function finishCloudflareBuild(outDir: string): void {
+  const headers = {
+    ...ISOLATION_HEADERS,
+    // Hugging Face は、参照元(Referer)が *.workers.dev のリクエストを、HTTP 404 で拒む(2026-12-02 に確認)。
+    // 参照元を送らないようにして、モデルのファイルを取得できるようにする。
+    'Referrer-Policy': 'no-referrer',
+  }
+  const headerLines = Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`)
+  writeFileSync(join(outDir, '_headers'), ['/*', ...headerLines, ''].join('\n'))
+  for (const file of listFiles(outDir)) {
+    if (/\/ort-wasm[\w.-]*\.wasm$/.test(file)) rmSync(file)
+    else if (statSync(file).size > CLOUDFLARE_MAX_FILE_BYTES) {
+      throw new Error(`Cloudflare Pages に置けない大きさのファイルがあります(25 MiB まで): ${file}`)
+    }
   }
 }
 
@@ -81,10 +130,14 @@ function libraryAssets(): Plugin {
  * WebAssembly を複数のスレッドで動かすために必要な応答ヘッダー。
  * この 2 つが無いと、ブラウザは SharedArrayBuffer を使わせず、レイアウト検出が 1 スレッドで動く。
  * credentialless は、arXiv や Hugging Face からの取得(認証情報なし)を妨げない。
+ *
+ * Cloudflare Pages 向けのビルドでは、require-corp にする。iPhone のブラウザ(WebKit)が credentialless に
+ * 対応していないためである。このアプリが外部から取得するもの(arXiv、Hugging Face、jsDelivr)は、どれも
+ * 別の配信元からの読み取りを許す応答ヘッダーを返すので、require-corp でも取得できる。
  */
 const ISOLATION_HEADERS = {
   'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'credentialless',
+  'Cross-Origin-Embedder-Policy': forCloudflare ? 'require-corp' : 'credentialless',
 }
 
 /**
@@ -113,6 +166,13 @@ function isolationHeaders(): Plugin {
 export default defineConfig({
   plugins: [react(), isolationHeaders(), libraryAssets()],
   worker: { format: 'es' },
+  define: { __ORT_WASM_BASE__: JSON.stringify(ortWasmBase) },
+  build: {
+    rollupOptions: {
+      // probe.html は、ブラウザの中での翻訳を、端末ごとに確かめる試験ページ。
+      input: { main: join(root, 'index.html'), probe: join(root, 'probe.html') },
+    },
+  },
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],

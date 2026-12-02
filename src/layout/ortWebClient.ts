@@ -70,7 +70,8 @@ export class LayoutDetector {
         modelUrl: MODEL_URL,
         modelSha256: MODEL_SHA256,
         backend,
-        wasmBase: new URL(`${import.meta.env.BASE_URL}ort/`, location.href).href,
+        // Cloudflare Pages 向けのビルドでは、CDN から読む(vite.config.ts の ortWasmBase)。
+        wasmBase: __ORT_WASM_BASE__ ?? new URL(`${import.meta.env.BASE_URL}ort/`, location.href).href,
       }
       worker.postMessage(request)
     })
