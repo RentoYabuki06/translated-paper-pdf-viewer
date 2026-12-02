@@ -16,7 +16,7 @@ import { analyzePage } from '../analysis/analyzePage.ts'
 import type { PageAnalysis } from '../analysis/analyzePage.ts'
 import { linkPage } from '../analysis/chains.ts'
 import { buildUnits } from '../analysis/units.ts'
-import type { TranslationUnit } from '../analysis/units.ts'
+import type { TranslationUnit, UnitFragment } from '../analysis/units.ts'
 import type { LayoutDetector } from '../layout/ortWebClient.ts'
 import { INPUT_SIZE } from '../layout/protocol.ts'
 import type { LayoutRegion } from '../layout/types.ts'
@@ -24,6 +24,7 @@ import { checkTags, normalizeTags, tagIds } from '../math/placeholders.ts'
 import { createCanvasInkMeasurer } from '../pdf/glyphInk.ts'
 import type { GlyphInkMeasurer } from '../pdf/glyphInk.ts'
 import { renderPage } from '../pdf/render.ts'
+import type { ReaderPageInput } from '../reader/plan.ts'
 import type { BackendInfo, TranslateRequest, TranslatorBackend } from '../translate/backend.ts'
 import { cacheKey } from '../translate/cache.ts'
 import type { CachedTranslation, TranslationCache } from '../translate/cache.ts'
@@ -573,6 +574,26 @@ export class DocumentSession {
       }
     }
     return rows
+  }
+
+  /**
+   * 「読みやすい表示」の記事を作るための材料を集める。ページごとの翻訳単位、領域、段落と、翻訳の状態を返す。
+   * 途中でレイアウト検出が切り替わった場合は、null を返す。
+   */
+  async collectReaderInput(): Promise<{ pages: ReaderPageInput[]; states: ReadonlyMap<string, UnitState> } | null> {
+    if (!(await this.linkAllPages())) return null
+    const pages: ReaderPageInput[] = []
+    for (let pageNumber = 1; pageNumber <= this.document.numPages; pageNumber += 1) {
+      const page = this.getPage(pageNumber)
+      pages.push({
+        pageNumber,
+        units: this.linked.get(pageNumber) ?? [],
+        fragmentRects: page.fragments.map(({ unit, index }) => (unit.fragments[index] as UnitFragment).rect),
+        regions: page.regions ?? [],
+        paragraphs: page.analysis?.paragraphs ?? [],
+      })
+    }
+    return { pages, states: new Map(this.unitStates) }
   }
 
   private async enqueuePage(translation: ActiveTranslation, pageNumber: number): Promise<void> {
