@@ -84,16 +84,11 @@ export function PageView({
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
-    // 表示範囲の上下 1 画面分まで近づいたら、描画の対象にする。一度対象になったら、そのままにする。
-    const nearObserver = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setNear(true)
-          nearObserver.disconnect()
-        }
-      },
-      { rootMargin: '100% 0px' },
-    )
+    // 表示範囲の上下 1 画面分まで近づいたら、描画の対象にする。離れたら、対象から外して、描いた画像を手放す。
+    // 画像は、1 ページで数十 MB のメモリを使う。持ち続けると、スマホでは、ページを送るうちにメモリが足りなくなる。
+    const nearObserver = new IntersectionObserver((entries) => setNear(entries.at(-1)?.isIntersecting === true), {
+      rootMargin: '100% 0px',
+    })
     // 画面の中央の高さにかかっているページを、表示中のページとして伝える。翻訳の順番に使う。
     const focusObserver = new IntersectionObserver(
       (entries) => {
@@ -108,6 +103,16 @@ export function PageView({
       focusObserver.disconnect()
     }
   }, [session, pageNumber])
+
+  // 描画の対象から外れたら、canvas の画像を手放す。大きさを 0 にすると、ブラウザがメモリを空ける。
+  useEffect(() => {
+    if (near) return
+    for (const canvas of [normalCanvasRef.current, textlessCanvasRef.current]) {
+      if (!canvas) continue
+      canvas.width = 0
+      canvas.height = 0
+    }
+  }, [near])
 
   // 通常の描画。倍率を変えたら描き直す。
   useEffect(() => {
