@@ -23,6 +23,8 @@ export const MAX_TERM_LENGTH = 100
 export const MAX_ENTRIES_PER_REQUEST = 30
 
 const STORAGE_KEY = 'glossary'
+/** 用語集を最後に変えた時刻(ミリ秒)を覚えておく名前。端末の間で用語集を共有するとき(sync/sync.ts)に、新しいほうを残すために使う。 */
+const UPDATED_AT_KEY = 'glossaryUpdatedAt'
 
 /** 語の区切りとみなす文字の並び。空白と、ハイフンの類(- ‐ ‑ –)。 */
 const SEPARATOR = '[\\s\\-\\u2010\\u2011\\u2013]+'
@@ -118,9 +120,25 @@ export function loadGlossary(): GlossaryEntry[] {
   }
 }
 
-export function saveGlossary(rows: readonly GlossaryEntry[]): void {
+/**
+ * 用語集を最後に変えた時刻(ミリ秒)。変えたことが無ければ 0。
+ * 時刻を覚える前の版で登録した用語集は、時刻が無い。その場合は、1 を返す(「変えたことが無い」よりは新しい、という扱い)。
+ */
+export function loadGlossaryUpdatedAt(): number {
+  try {
+    const stored = Number(localStorage.getItem(UPDATED_AT_KEY))
+    if (Number.isFinite(stored) && stored > 0) return stored
+    return loadGlossary().length > 0 ? 1 : 0
+  } catch {
+    return 0
+  }
+}
+
+/** 用語集を保存する。updatedAt は、変えた時刻。ほかの端末の用語集を取り込む場合は、その端末で変えた時刻を渡す。 */
+export function saveGlossary(rows: readonly GlossaryEntry[], updatedAt: number = Date.now()): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(rows))
+    localStorage.setItem(UPDATED_AT_KEY, String(updatedAt))
   } catch {
     // 保存できない場合(プライベートウィンドウなど)は、今回の用語集だけを使う。
   }

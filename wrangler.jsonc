@@ -1,0 +1,21 @@
+// Cloudflare に置くための設定。npm run deploy が使う。
+//
+// - アプリ: ビルドの出力(dist/)を、そのまま配る。応答ヘッダーは、ビルドが書く dist/_headers で指定する(vite.config.ts)。
+// - 端末の間でデータを共有する API: /api/ 以下を、worker/index.ts が受け持つ。データは D1 に置く。
+{
+  "name": "translated-paper-pdf-viewer",
+  "compatibility_date": "2026-11-29",
+  "main": "worker/index.ts",
+  "assets": {
+    "directory": "./dist",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "translated-paper-pdf-viewer",
+      "database_id": "7b496787-cc1e-480c-8e79-d19f837fdf7d",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
