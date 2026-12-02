@@ -27,6 +27,16 @@ export function modelAlias(size: ModelSize, quant: string): string {
   return `plamo-3-translate-${size}-${quant}`
 }
 
+/** Hugging Face 上のリポジトリ名。例: pfnet/plamo-3-translate-2b-GGUF */
+export function ggufRepository(size: ModelSize): string {
+  return `pfnet/plamo-3-translate-${size}-GGUF`
+}
+
+/** GGUF ファイルの URL。モデルの情報(先頭部分)を読むときと、ブラウザの中でモデルを動かすときに使う。 */
+export function ggufFileUrl(size: ModelSize, quant: string): string {
+  return `https://huggingface.co/${ggufRepository(size)}/resolve/main/plamo-3-translate-${size}-${quant}.gguf`
+}
+
 /** npm run model が、既定の量子化の種類で付ける別名の一覧。大きさの小さい順。 */
 export function launcherModelIds(): string[] {
   return MODEL_SIZES.map((size) => modelAlias(size, DEFAULT_QUANT))
@@ -72,6 +82,16 @@ export function rememberModel(modelId: string): void {
   } catch {
     // 保存できない場合は、覚えない。訳文を比べる画面の候補が減るだけである。
   }
+}
+
+/**
+ * ブラウザの中のモデルで訳すときに、代わりに訳文を使ってよいモデルの名前。大きいモデルを優先する。
+ * npm run model が付ける別名(既定の量子化の種類)のうち、いまのモデルより大きいものを、大きい順に返す。
+ */
+export function largerModelIds(modelId: string): string[] {
+  const ids = launcherModelIds()
+  const index = ids.indexOf(modelId)
+  return index < 0 ? [] : ids.slice(index + 1).reverse()
 }
 
 /**

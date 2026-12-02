@@ -9,6 +9,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:cloudflare": "tsc --noEmit && DEPLOY_TARGET=cloudflare vite build",
+    "deploy": "npm run build:cloudflare && wrangler deploy",
+    "api": "wrangler d1 migrations apply translated-paper-pdf-viewer --local && wrangler dev --port 8787",
+    "db:migrate": "wrangler d1 migrations apply translated-paper-pdf-viewer --remote",
     "preview": "vite preview",
     "test": "vitest run",
     "model": "node scripts/llama.ts",
@@ -20,6 +24,8 @@
     "probe:glossary": "node scripts/probe-glossary.ts"
   },
   "dependencies": {
+    "@wllama/wllama": "^4.0.0",
+    "@wllama/wllama-compat": "^4.0.0",
     "onnxruntime-web": "^1.31.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
@@ -33,6 +39,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.0",
+    "wrangler": "^4.170.0"
   }
 }

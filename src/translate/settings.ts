@@ -1,13 +1,31 @@
 /**
- * 翻訳サーバーの設定。どのソフト(llama-server か Ollama)に、どの URL で依頼するかを持つ。
+ * 翻訳の依頼先の設定。どのソフト(llama-server か Ollama)に、どの URL で依頼するか、
+ * または、このブラウザの中でモデルを動かすかを持つ。
  * 設定は、ブラウザの localStorage に保存する。
  */
 
 import type { BackendInfo, TranslatorBackend } from './backend.ts'
+import { BrowserBackend } from './browser.ts'
+import type { BrowserDevice, EngineConfig } from './browserEngine.ts'
 import { DEFAULT_LLAMA_SERVER_URL, LlamaServerBackend } from './llamaServer.ts'
+import type { ModelSize } from './models.ts'
 import { DEFAULT_OLLAMA_URL, OllamaBackend } from './ollama.ts'
 
-export type BackendKind = 'llama-server' | 'ollama'
+/** browser は、翻訳サーバーを使わず、このブラウザの中でモデルを動かす。 */
+export type BackendKind = 'llama-server' | 'ollama' | 'browser'
+
+/**
+ * ブラウザの中で動かせるモデルの大きさ。
+ * 8b と 31b は、ファイルが大きく(5.28 GB と 19.53 GB)、スマホでは扱えないので、選べないようにしている。
+ */
+export const BROWSER_MODEL_SIZES = ['0.8b', '2b'] as const satisfies readonly ModelSize[]
+export type BrowserModelSize = (typeof BROWSER_MODEL_SIZES)[number]
+
+/** モデルのファイルの大きさ。README の「モデルの大きさと起動時の指定」の表と同じ値。 */
+export const BROWSER_MODEL_FILE_SIZES: Record<BrowserModelSize, string> = { '0.8b': '0.57 GB', '2b': '1.81 GB' }
+
+/** ブラウザの中で、同時に処理する依頼の数の上限。 */
+export const MAX_BROWSER_PARALLEL = 4
 
 export interface TranslatorSettings {
   /** 翻訳を依頼するソフト。 */
@@ -18,6 +36,12 @@ export interface TranslatorSettings {
   ollamaModel: string
   /** Ollama に同時に依頼する数。Ollama の設定(OLLAMA_NUM_PARALLEL)に合わせる。 */
   ollamaParallel: number
+  /** ブラウザの中で動かすモデルの大きさ。 */
+  browserSize: BrowserModelSize
+  /** ブラウザの中で、同時に処理する依頼の数。 */
+  browserParallel: number
+  /** ブラウザの中で、計算に使う装置。 */
+  browserDevice: BrowserDevice
 }
 
 export const DEFAULT_SETTINGS: TranslatorSettings = {
@@ -26,6 +50,9 @@ export const DEFAULT_SETTINGS: TranslatorSettings = {
   ollamaUrl: DEFAULT_OLLAMA_URL,
   ollamaModel: '',
   ollamaParallel: 1,
+  browserSize: '0.8b',
+  browserParallel: 1,
+  browserDevice: 'auto',
 }
 
 /** Ollama に同時に依頼する数の上限。 */
@@ -46,8 +73,9 @@ function stringOr(value: unknown, fallback: string): string {
 export function normalizeSettings(value: unknown, legacyUrl?: string | null): TranslatorSettings {
   const source = (value !== null && typeof value === 'object' ? value : {}) as Record<string, unknown>
   const parallel = source.ollamaParallel
+  const browserParallel = source.browserParallel
   return {
-    kind: source.kind === 'ollama' ? 'ollama' : 'llama-server',
+    kind: source.kind === 'ollama' || source.kind === 'browser' ? source.kind : DEFAULT_SETTINGS.kind,
     llamaServerUrl: stringOr(source.llamaServerUrl, stringOr(legacyUrl, DEFAULT_SETTINGS.llamaServerUrl)),
     ollamaUrl: stringOr(source.ollamaUrl, DEFAULT_SETTINGS.ollamaUrl),
     ollamaModel: typeof source.ollamaModel === 'string' ? source.ollamaModel.trim() : '',
@@ -55,13 +83,40 @@ export function normalizeSettings(value: unknown, legacyUrl?: string | null): Tr
       typeof parallel === 'number' && Number.isInteger(parallel) && parallel >= 1 && parallel <= MAX_OLLAMA_PARALLEL
         ? parallel
         : DEFAULT_SETTINGS.ollamaParallel,
+    browserSize: (BROWSER_MODEL_SIZES as readonly unknown[]).includes(source.browserSize)
+      ? (source.browserSize as BrowserModelSize)
+      : DEFAULT_SETTINGS.browserSize,
+    browserParallel:
+      typeof browserParallel === 'number' &&
+      Number.isInteger(browserParallel) &&
+      browserParallel >= 1 &&
+      browserParallel <= MAX_BROWSER_PARALLEL
+        ? browserParallel
+        : DEFAULT_SETTINGS.browserParallel,
+    browserDevice: source.browserDevice === 'cpu' ? 'cpu' : 'auto',
   }
+}
+
+/** 自分のパソコンの上で開いているページかどうか。ホストの名前で見分ける。 */
+export function isLocalHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost')
+}
+
+/**
+ * 設定が保存されていないときの、はじめの設定。
+ * インターネット上に置いたページ(スマホから開く場合など)では、自分のパソコンの翻訳サーバーに届かないので、
+ * このブラウザの中でモデルを動かす設定にする。
+ */
+export function initialSettings(hostname: string): TranslatorSettings {
+  return { ...DEFAULT_SETTINGS, kind: isLocalHost(hostname) ? DEFAULT_SETTINGS.kind : 'browser' }
 }
 
 export function loadSettings(): TranslatorSettings {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
-    return normalizeSettings(stored ? JSON.parse(stored) : null, localStorage.getItem(LEGACY_URL_KEY))
+    const legacyUrl = localStorage.getItem(LEGACY_URL_KEY)
+    if (!stored && !legacyUrl) return initialSettings(location.hostname)
+    return normalizeSettings(stored ? JSON.parse(stored) : null, legacyUrl)
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
@@ -75,16 +130,33 @@ export function saveSettings(settings: TranslatorSettings): void {
   }
 }
 
+/** ブラウザの中で動かすモデルの、読み込みの指定。 */
+export function browserEngineConfig(settings: TranslatorSettings): EngineConfig {
+  return { size: settings.browserSize, parallel: settings.browserParallel, device: settings.browserDevice }
+}
+
 /** 設定に合わせて、翻訳の依頼先を作る。 */
 export function createBackend(settings: TranslatorSettings): TranslatorBackend {
-  return settings.kind === 'ollama'
-    ? new OllamaBackend({ baseUrl: settings.ollamaUrl, model: settings.ollamaModel, parallel: settings.ollamaParallel })
-    : new LlamaServerBackend({ baseUrl: settings.llamaServerUrl })
+  switch (settings.kind) {
+    case 'ollama':
+      return new OllamaBackend({ baseUrl: settings.ollamaUrl, model: settings.ollamaModel, parallel: settings.ollamaParallel })
+    case 'browser':
+      return new BrowserBackend(browserEngineConfig(settings))
+    case 'llama-server':
+      return new LlamaServerBackend({ baseUrl: settings.llamaServerUrl })
+  }
 }
 
 /** 依頼先を、画面に出す短い文字列にする。 */
 export function describeTarget(settings: TranslatorSettings): string {
-  return settings.kind === 'ollama' ? `Ollama(${settings.ollamaUrl})` : `llama-server(${settings.llamaServerUrl})`
+  switch (settings.kind) {
+    case 'ollama':
+      return `Ollama(${settings.ollamaUrl})`
+    case 'browser':
+      return `このブラウザの中(${settings.browserSize})`
+    case 'llama-server':
+      return `llama-server(${settings.llamaServerUrl})`
+  }
 }
 
 /**

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   candidateModelIds,
   isModelSize,
+  largerModelIds,
   launcherModelIds,
   modelAlias,
   normalizeKnownModels,
@@ -71,5 +72,20 @@ describe('candidateModelIds', () => {
 
   it('使ったことのある名前が無ければ、npm run model の別名だけを返す', () => {
     expect(candidateModelIds([])).toEqual(launcherModelIds())
+  })
+})
+
+describe('largerModelIds', () => {
+  it('いまのモデルより大きいモデルを、大きい順に返す', () => {
+    expect(largerModelIds('plamo-3-translate-0.8b-Q4_K_M')).toEqual([
+      'plamo-3-translate-31b-Q4_K_M',
+      'plamo-3-translate-8b-Q4_K_M',
+      'plamo-3-translate-2b-Q4_K_M',
+    ])
+    expect(largerModelIds('plamo-3-translate-31b-Q4_K_M')).toEqual([])
+  })
+
+  it('npm run model の別名でない名前には、何も返さない', () => {
+    expect(largerModelIds('plamo-3-translate-2b')).toEqual([])
   })
 })

@@ -2,27 +2,25 @@
  * llama-server の起動に使う、モデルの指定と引数の組み立て。
  */
 
-import { DEFAULT_MODEL_SIZE, DEFAULT_QUANT, isModelSize, MODEL_SIZES, modelAlias } from '../../src/translate/models.ts'
+import {
+  DEFAULT_MODEL_SIZE,
+  DEFAULT_QUANT,
+  ggufFileUrl,
+  ggufRepository,
+  isModelSize,
+  MODEL_SIZES,
+  modelAlias,
+} from '../../src/translate/models.ts'
 import type { ModelSize } from '../../src/translate/models.ts'
 
 // モデルの一覧と別名は、Web アプリも使うので、src/translate/models.ts に置いている。
-export { DEFAULT_MODEL_SIZE, DEFAULT_QUANT, isModelSize, MODEL_SIZES, modelAlias }
+export { DEFAULT_MODEL_SIZE, DEFAULT_QUANT, ggufFileUrl, ggufRepository, isModelSize, MODEL_SIZES, modelAlias }
 export type { ModelSize }
 
 export const DEFAULT_PORT = 8080
 export const DEFAULT_PARALLEL = 4
 /** 1 回の依頼で使う入出力の上限(トークン数)。 */
 export const TOKENS_PER_REQUEST = 2048
-
-/** Hugging Face 上のリポジトリ名。例: pfnet/plamo-3-translate-2b-GGUF */
-export function ggufRepository(size: ModelSize): string {
-  return `pfnet/plamo-3-translate-${size}-GGUF`
-}
-
-/** GGUF ファイルの URL。先頭部分だけを読んで、モデルの情報を得るために使う。 */
-export function ggufFileUrl(size: ModelSize, quant: string): string {
-  return `https://huggingface.co/${ggufRepository(size)}/resolve/main/plamo-3-translate-${size}-${quant}.gguf`
-}
 
 export interface LlamaServerArgumentOptions {
   size: ModelSize

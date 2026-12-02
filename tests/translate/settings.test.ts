@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { BrowserBackend } from '../../src/translate/browser.ts'
 import { LlamaServerBackend } from '../../src/translate/llamaServer.ts'
 import { OllamaBackend } from '../../src/translate/ollama.ts'
-import { connectionWarnings, createBackend, DEFAULT_SETTINGS, describeTarget, normalizeSettings } from '../../src/translate/settings.ts'
+import {
+  connectionWarnings,
+  createBackend,
+  DEFAULT_SETTINGS,
+  describeTarget,
+  initialSettings,
+  normalizeSettings,
+} from '../../src/translate/settings.ts'
 
 describe('normalizeSettings', () => {
   it('保存された値が無ければ、既定の設定を返す', () => {
@@ -17,7 +25,13 @@ describe('normalizeSettings', () => {
       ollamaModel: ' plamo-3-translate-2b ',
       ollamaParallel: 2,
     }
-    expect(normalizeSettings(stored)).toEqual({ ...stored, ollamaModel: 'plamo-3-translate-2b' })
+    expect(normalizeSettings(stored)).toEqual({ ...DEFAULT_SETTINGS, ...stored, ollamaModel: 'plamo-3-translate-2b' })
+  })
+
+  it('ブラウザの中で動かす設定を読む。正しくない値は、既定の値で補う', () => {
+    const stored = { kind: 'browser', browserSize: '2b', browserParallel: 4, browserDevice: 'cpu' }
+    expect(normalizeSettings(stored)).toEqual({ ...DEFAULT_SETTINGS, ...stored })
+    expect(normalizeSettings({ browserSize: '31b', browserParallel: 5, browserDevice: 'gpu' })).toEqual(DEFAULT_SETTINGS)
   })
 
   it('欠けている項目や、正しくない値は、既定の値で補う', () => {
@@ -34,15 +48,29 @@ describe('normalizeSettings', () => {
   })
 })
 
+describe('initialSettings', () => {
+  it('自分のパソコンの上で開いたページでは、llama-server を使う', () => {
+    for (const hostname of ['localhost', '127.0.0.1', '[::1]', 'app.localhost']) {
+      expect(initialSettings(hostname).kind, hostname).toBe('llama-server')
+    }
+  })
+
+  it('インターネット上に置いたページでは、このブラウザの中でモデルを動かす', () => {
+    expect(initialSettings('example.pages.dev').kind).toBe('browser')
+  })
+})
+
 describe('createBackend と describeTarget', () => {
   it('種類に合わせて、依頼先を作る', () => {
     expect(createBackend(DEFAULT_SETTINGS)).toBeInstanceOf(LlamaServerBackend)
     expect(createBackend({ ...DEFAULT_SETTINGS, kind: 'ollama', ollamaModel: 'plamo' })).toBeInstanceOf(OllamaBackend)
+    expect(createBackend({ ...DEFAULT_SETTINGS, kind: 'browser' })).toBeInstanceOf(BrowserBackend)
   })
 
   it('依頼先を、短い文字列にする', () => {
     expect(describeTarget(DEFAULT_SETTINGS)).toBe('llama-server(http://127.0.0.1:8080)')
     expect(describeTarget({ ...DEFAULT_SETTINGS, kind: 'ollama' })).toBe('Ollama(http://127.0.0.1:11434)')
+    expect(describeTarget({ ...DEFAULT_SETTINGS, kind: 'browser' })).toBe('このブラウザの中(0.8b)')
   })
 })
 
