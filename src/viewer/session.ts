@@ -16,7 +16,7 @@ import { analyzePage } from '../analysis/analyzePage.ts'
 import type { PageAnalysis } from '../analysis/analyzePage.ts'
 import { linkPage } from '../analysis/chains.ts'
 import { buildUnits } from '../analysis/units.ts'
-import type { TranslationUnit } from '../analysis/units.ts'
+import type { TranslationUnit, UnitFragment } from '../analysis/units.ts'
 import type { LayoutDetector } from '../layout/ortWebClient.ts'
 import { INPUT_SIZE } from '../layout/protocol.ts'
 import type { LayoutRegion } from '../layout/types.ts'
@@ -24,6 +24,7 @@ import { checkTags, normalizeTags, tagIds } from '../math/placeholders.ts'
 import { createCanvasInkMeasurer } from '../pdf/glyphInk.ts'
 import type { GlyphInkMeasurer } from '../pdf/glyphInk.ts'
 import { renderPage } from '../pdf/render.ts'
+import type { ReaderPageInput } from '../reader/plan.ts'
 import type { BackendInfo, TranslateRequest, TranslatorBackend } from '../translate/backend.ts'
 import { cacheKey } from '../translate/cache.ts'
 import type { CachedTranslation, TranslationCache } from '../translate/cache.ts'
@@ -141,6 +142,8 @@ export interface ComparisonRow {
 interface ActiveTranslation {
   backend: TranslatorBackend
   modelId: string
+  /** 訳文が保存されていない場合に、代わりに、保存してある訳文を使ってよいモデルの名前。先頭のものを優先する。 */
+  fallbackModelIds: readonly string[]
   cache: TranslationCache
   /** 原文に出てくる語の、用語集の項目を選ぶ関数(glossary.ts)。 */
   selectGlossary: (source: string) => GlossaryEntry[]
@@ -428,12 +431,17 @@ export class DocumentSession {
    * 同じ依頼の訳文がすでにある翻訳単位(保存してあるもの、または前の翻訳で得たもの)は、依頼せずにそれを使う。
    * glossary は、用語集の項目。翻訳単位ごとに、原文に出てくる語の項目だけを依頼に付ける。
    * 依頼先や用語集を変えてから呼ぶと、依頼の内容が変わった翻訳単位だけを訳し直す。
+   *
+   * fallbackModelIds を渡すと、いまのモデルの訳文が保存されていない翻訳単位で、それらのモデルの保存してある訳文を
+   * 探し、あれば依頼せずに使う。スマホの中の小さいモデルで訳す代わりに、パソコンの大きいモデルで訳して共有した
+   * 訳文を読むためのものである。
    */
   startTranslation(
     backend: TranslatorBackend,
     info: BackendInfo,
     cache: TranslationCache,
     glossary: readonly GlossaryEntry[] = [],
+    fallbackModelIds: readonly string[] = [],
   ): void {
     if (!this.detector) throw new Error('翻訳の前に、レイアウト検出を有効にしてください')
     this.stopTranslation()
@@ -442,6 +450,7 @@ export class DocumentSession {
     const translation: ActiveTranslation = {
       backend,
       modelId: info.modelId,
+      fallbackModelIds: fallbackModelIds.filter((id) => id !== info.modelId),
       cache,
       selectGlossary: createGlossaryMatcher(glossary),
       enqueued: new Set(),
@@ -567,6 +576,26 @@ export class DocumentSession {
     return rows
   }
 
+  /**
+   * 「読みやすい表示」の記事を作るための材料を集める。ページごとの翻訳単位、領域、段落と、翻訳の状態を返す。
+   * 途中でレイアウト検出が切り替わった場合は、null を返す。
+   */
+  async collectReaderInput(): Promise<{ pages: ReaderPageInput[]; states: ReadonlyMap<string, UnitState> } | null> {
+    if (!(await this.linkAllPages())) return null
+    const pages: ReaderPageInput[] = []
+    for (let pageNumber = 1; pageNumber <= this.document.numPages; pageNumber += 1) {
+      const page = this.getPage(pageNumber)
+      pages.push({
+        pageNumber,
+        units: this.linked.get(pageNumber) ?? [],
+        fragmentRects: page.fragments.map(({ unit, index }) => (unit.fragments[index] as UnitFragment).rect),
+        regions: page.regions ?? [],
+        paragraphs: page.analysis?.paragraphs ?? [],
+      })
+    }
+    return { pages, states: new Map(this.unitStates) }
+  }
+
   private async enqueuePage(translation: ActiveTranslation, pageNumber: number): Promise<void> {
     const fresh: TranslationUnit[] = []
     for (const unit of this.linked.get(pageNumber) ?? []) {
@@ -581,7 +610,7 @@ export class DocumentSession {
         if (!current.fromCache) this.updateUnit(unit, { ...current, fromCache: true })
         continue
       }
-      const saved = await translation.cache.get(key).catch(() => undefined)
+      const saved = (await translation.cache.get(key).catch(() => undefined)) ?? (await this.fallbackTranslation(translation, request))
       if (this.translation !== translation) return
       if (saved) {
         this.updateUnit(unit, {
@@ -599,6 +628,15 @@ export class DocumentSession {
       }
     }
     translation.queue.add(fresh)
+  }
+
+  /** ほかのモデルの、保存してある訳文を探す。同じ依頼(原文、文脈、用語集)のものだけを使う。 */
+  private async fallbackTranslation(translation: ActiveTranslation, request: TranslateRequest): Promise<CachedTranslation | undefined> {
+    for (const modelId of translation.fallbackModelIds) {
+      const saved = await translation.cache.get(await cacheKey(modelId, request)).catch(() => undefined)
+      if (saved) return saved
+    }
+    return undefined
   }
 
   /** 翻訳単位の全体を訳す依頼を作る。 */

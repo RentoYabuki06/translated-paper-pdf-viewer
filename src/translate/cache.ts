@@ -50,6 +50,11 @@ function promisify<T>(request: IDBRequest<T>): Promise<T> {
 export interface TranslationCache {
   get(key: string): Promise<CachedTranslation | undefined>
   set(key: string, value: CachedTranslation): Promise<void>
+  /**
+   * 保存した時刻が savedAfter より後の訳文を、鍵と一緒に返す。
+   * 端末の間で訳文を共有するとき(sync/sync.ts)に、まだ送っていない訳文を集めるために使う。
+   */
+  entriesSince(savedAfter: number): Promise<{ key: string; value: CachedTranslation }[]>
 }
 
 /**
@@ -72,11 +77,22 @@ export async function openTranslationCache(): Promise<TranslationCache> {
         const store = database.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME)
         await promisify(store.put(value, key))
       },
+      async entriesSince(savedAfter) {
+        const store = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME)
+        const [keys, values] = await Promise.all([promisify(store.getAllKeys()), promisify(store.getAll())])
+        const entries: { key: string; value: CachedTranslation }[] = []
+        keys.forEach((key, index) => {
+          const value = values[index] as CachedTranslation | undefined
+          if (typeof key === 'string' && value && value.savedAt > savedAfter) entries.push({ key, value })
+        })
+        return entries
+      },
     }
   } catch {
     return {
       get: () => Promise.resolve(undefined),
       set: () => Promise.resolve(),
+      entriesSince: () => Promise.resolve([]),
     }
   }
 }

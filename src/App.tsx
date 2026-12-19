@@ -6,16 +6,18 @@ import { GlossaryProvider } from './viewer/GlossaryProvider.tsx'
 import { PasteTranslate } from './viewer/PasteTranslate.tsx'
 import { PdfViewer } from './viewer/PdfViewer.tsx'
 import { ServerPanel } from './viewer/ServerPanel.tsx'
+import { SyncPanel } from './viewer/SyncPanel.tsx'
 import { TranslatorProvider } from './viewer/TranslatorProvider.tsx'
 import { clampMenuWidth, DEFAULT_MENU_WIDTH, loadMenuWidth, maxMenuWidth, MENU_WIDTH_STEP, MIN_MENU_WIDTH, saveMenuWidth } from './viewer/menuWidth.ts'
 
-type Tab = 'pdf' | 'paste' | 'glossary' | 'server'
+type Tab = 'pdf' | 'paste' | 'glossary' | 'server' | 'sync'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'pdf', label: 'PDF を開く' },
   { id: 'paste', label: '文章を貼り付けて訳す' },
   { id: 'glossary', label: '用語集' },
   { id: 'server', label: '翻訳サーバー' },
+  { id: 'sync', label: '端末の間の共有' },
 ]
 
 export function App() {
@@ -154,6 +156,9 @@ export function App() {
           </div>
           <div hidden={tab !== 'server'}>
             <ServerPanel />
+          </div>
+          <div hidden={tab !== 'sync'}>
+            <SyncPanel />
           </div>
 
           <footer className="status">Built with PLaMo</footer>

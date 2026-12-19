@@ -15,12 +15,34 @@ import { median } from '../lib/stats.ts'
 import { arxivPdfUrl, parseArxivId } from '../pdf/arxiv.ts'
 import { loadPdf } from '../pdf/pdfjs.ts'
 import { openTranslationCache } from '../translate/cache.ts'
-import { candidateModelIds, loadKnownModels, rememberModel } from '../translate/models.ts'
+import { candidateModelIds, largerModelIds, loadKnownModels, rememberModel } from '../translate/models.ts'
 import { ComparePanel } from './ComparePanel.tsx'
 import { useGlossary } from './glossaryContext.ts'
 import { clearPainterCache, paintRow } from './pagePainter.ts'
-import { cleanMetadataTitle, cleanTitle, displayName, formatBytes, formatTime, historyStore } from './history.ts'
-import type { HistoryEntry } from './history.ts'
+import { getEngineState, isEngineModelCached } from '../translate/browserEngine.ts'
+import { BROWSER_MODEL_FILE_SIZES, browserEngineConfig } from '../translate/settings.ts'
+import {
+  chooseConfig,
+  clearAttempt,
+  clearCrashed,
+  configLadder,
+  describeConfig,
+  isAppleMobile,
+  loadCrashed,
+  markAttempt,
+  takeCrashedAttempt,
+} from '../layout/attempts.ts'
+import { buildReaderDocument } from '../reader/build.ts'
+import { ReaderView } from '../reader/ReaderView.tsx'
+import { readerStore } from '../reader/store.ts'
+import type { ReaderDocument } from '../reader/types.ts'
+import { getSyncSettings, loadReaderDocument, requestSync, subscribeSyncData } from '../sync/manager.ts'
+import { isSyncReady } from '../sync/settings.ts'
+import { syncedHistoryStore as historyStore } from '../sync/syncedHistory.ts'
+import type { ListedHistoryEntry } from '../sync/syncedHistory.ts'
+import { cleanMetadataTitle, cleanTitle, displayName, formatBytes, formatTime } from './history.ts'
+import { initialScaleSetting, NARROW_SCREEN_WIDTH, resolveScale, SCALES } from './pageScale.ts'
+import type { ScaleSetting } from './pageScale.ts'
 import { PageView } from './PageView.tsx'
 import type { PageSize } from './PageView.tsx'
 import { DocumentSession } from './session.ts'
@@ -28,7 +50,6 @@ import type { ComparisonRow, SessionProgress } from './session.ts'
 import { useTranslator } from './translatorContext.ts'
 import type { XRayOptions } from './XRayLayer.tsx'
 
-const SCALES = [1, 1.25, 1.5, 2]
 
 const XRAY_LABELS: { key: keyof XRayOptions; label: string }[] = [
   { key: 'paragraphs', label: '段落' },
@@ -127,6 +148,14 @@ const noProgress = () => NO_PROGRESS
 
 type Status = { state: 'idle' } | { state: 'loading'; message: string } | { state: 'error'; message: string }
 
+/** 「読みやすい表示」の状態。 */
+type ReaderState =
+  | { state: 'closed' }
+  | { state: 'loading'; message: string }
+  /** name は、帯に出す名前(題名、またはファイルの名前)。 */
+  | { state: 'open'; document: ReaderDocument; name: string }
+  | { state: 'error'; message: string }
+
 /** モデルごとの訳文を比べる画面の状態。 */
 type CompareState =
   | { state: 'closed' }
@@ -157,12 +186,17 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
   const [opened, setOpened] = useState<Opened | null>(null)
   const [status, setStatus] = useState<Status>({ state: 'idle' })
   const [arxivInput, setArxivInput] = useState('')
-  const [scale, setScale] = useState(1.5)
+  /** 表示の倍率の設定。狭い画面(スマホ)では、はじめから「幅に合わせる」にする。 */
+  const [scaleSetting, setScaleSetting] = useState<ScaleSetting>(() => initialScaleSetting(window.innerWidth))
+  /** ページを置ける幅(CSS の画素)。「幅に合わせる」の倍率を決めるために測る。 */
+  const [pagesWidth, setPagesWidth] = useState(0)
   const [showWithoutText, setShowWithoutText] = useState(false)
   const [xray, setXray] = useState<XRayOptions>(DEBUG ? DEBUG_XRAY : NO_XRAY)
   const [dragging, setDragging] = useState(false)
   const [backend, setBackend] = useState<LayoutBackend>('webgpu')
   const [detectorState, setDetectorState] = useState<DetectorState>({ state: 'off' })
+  /** レイアウト検出の動かし方を変えた場合の、利用者への知らせ。 */
+  const [detectorNote, setDetectorNote] = useState<string | null>(null)
   const [showTranslations, setShowTranslations] = useState(true)
   /** true のとき、原文のページを左、訳文を重ねたページを右に、並べて表示する。 */
   const [sideBySide, setSideBySide] = useState(false)
@@ -171,16 +205,46 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
   const [startingTranslation, setStartingTranslation] = useState(false)
   const [compare, setCompare] = useState<CompareState>({ state: 'closed' })
   /** 開いた PDF の履歴。新しい順。 */
-  const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [history, setHistory] = useState<ListedHistoryEntry[]>([])
   /** PDF を作っている間の、進み具合の表示。失敗した場合は、その知らせ。作っていなければ null。 */
   const [saving, setSaving] = useState<string | null>(null)
   /** PDF を作っている最中かどうか。 */
   const savingNow = saving !== null && !saving.includes('保存できませんでした')
-  const pagesRef = useRef<HTMLDivElement>(null)
+  const pagesRef = useRef<HTMLDivElement | null>(null)
+  /** ページを並べる要素を覚え、その幅を測り続ける。原文と訳文を並べる表示では、左右の余白の分を引く。 */
+  const pagesObserver = useRef<ResizeObserver | null>(null)
+  const setPagesElement = useCallback((element: HTMLDivElement | null) => {
+    pagesRef.current = element
+    pagesObserver.current?.disconnect()
+    pagesObserver.current = null
+    if (!element) return
+    const measure = () => {
+      const style = getComputedStyle(element)
+      setPagesWidth(element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))
+    }
+    pagesObserver.current = new ResizeObserver(measure)
+    pagesObserver.current.observe(element)
+    measure()
+  }, [])
   const detectorRef = useRef<LayoutDetector | null>(null)
   /** 開く操作の通し番号。あとから始めた操作だけを画面に反映するために使う。 */
   const openSequence = useRef(0)
   const openedRef = useRef<Opened | null>(null)
+  /** 実際の表示の倍率。「幅に合わせる」の場合は、1 ページ目の幅と、ページを置ける幅から決める。 */
+  const scale = resolveScale(scaleSetting, pagesWidth, opened?.firstPageSize.width ?? 0, sideBySide)
+  const scaleRef = useRef(scale)
+  scaleRef.current = scale
+  /**
+   * 翻訳を自動で始めずに、利用者がボタンを押すのを待っているかどうか。
+   * ブラウザの中のモデルを、まだ取得していない場合に true にする。断らずに、大きなファイルの取得を始めないためである。
+   */
+  const [waitingForModel, setWaitingForModel] = useState(false)
+  /** 「読みやすい表示」(訳文を、上から順に読める記事の形にしたもの)の状態。開いている間は、PDF の表示を隠す。 */
+  const [reader, setReader] = useState<ReaderState>({ state: 'closed' })
+  /** 直近の翻訳に使ったモデルの名前。記事のデータに書いておく。 */
+  const modelIdRef = useRef('')
+  /** 記事のデータを自動で作り終えた、翻訳の状態。同じ状態で、2 度作らないために使う。 */
+  const builtReader = useRef<string | null>(null)
   /** 翻訳を自動で始めた PDF。同じ PDF で、2 度始めないために使う。 */
   const autoStarted = useRef<DocumentSession | null>(null)
 
@@ -199,16 +263,39 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     openedRef.current?.session.setDetector(null)
     detectorRef.current?.dispose()
     detectorRef.current = null
-    setDetectorState({ state: 'loading', loaded: 0, total: MODEL_BYTES })
-    try {
-      const detector = await LayoutDetector.create(backend, (loaded, total) =>
-        setDetectorState({ state: 'loading', loaded, total }),
+    // 前回、検出の途中でページが閉じていた場合は、その動かし方を避けて、より軽い動かし方を試す(layout/attempts.ts)。
+    const crashedAttempt = takeCrashedAttempt()
+    const ladder = configLadder(backend, isAppleMobile(navigator.userAgent, navigator.maxTouchPoints))
+    const config = chooseConfig(ladder, loadCrashed())
+    if (crashedAttempt) {
+      const stage = crashedAttempt.stage === 'init' ? 'モデルの読み込み' : '最初のページの検出'
+      setDetectorNote(
+        `前回は、レイアウト検出(${describeConfig(crashedAttempt.config)})の${stage}の途中で、ページが閉じました。` +
+          (config ? `今回は、${describeConfig(config)}で試します。` : ''),
       )
+    }
+    if (!config) {
+      // 次に押したときは、もう一度、先頭の候補から試す。
+      clearCrashed()
+      setDetectorState({
+        state: 'error',
+        message: 'この端末では、どの動かし方でも、レイアウト検出の途中でページが閉じました。メモリが足りない可能性があります。',
+      })
+      return null
+    }
+    setDetectorState({ state: 'loading', loaded: 0, total: MODEL_BYTES })
+    markAttempt({ config, stage: 'init' })
+    try {
+      const detector = await LayoutDetector.create(config, (loaded, total) => setDetectorState({ state: 'loading', loaded, total }))
+      // 最初のページの検出が終わるまでは、記録を残す。読み込みではなく、検出でページが閉じる場合があるためである。
+      markAttempt({ config, stage: 'detect' })
       detectorRef.current = detector
       openedRef.current?.session.setDetector(detector)
       setDetectorState({ state: 'ready', detector })
       return detector
     } catch (error) {
+      // エラーを受け取れた場合は、ページは閉じていない。
+      clearAttempt()
       setDetectorState({ state: 'error', message: messageOf(error) })
       return null
     }
@@ -218,6 +305,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     openedRef.current?.session.setDetector(null)
     detectorRef.current?.dispose()
     detectorRef.current = null
+    clearAttempt()
     setDetectorState({ state: 'off' })
     // 翻訳単位を捨てるので、訳文を比べる画面も閉じる。
     setCompare({ state: 'closed' })
@@ -270,6 +358,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     // ボタンを押した時点の用語集を使う。準備の間に用語集を編集しても、今回の翻訳には反映しない。
     const entries = glossary.entries
     const signature = glossarySignature
+    setWaitingForModel(false)
     setTranslationError(null)
     setStartingTranslation(true)
     try {
@@ -289,12 +378,53 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
       setShowTranslations(true)
       // 訳文を比べる画面で、このモデルの訳文を探せるよう、名前を覚えておく。
       rememberModel(connected.info.modelId)
-      session.startTranslation(connected.backend, connected.info, cache, entries)
+      modelIdRef.current = connected.info.modelId
+      // ブラウザの中のモデルで訳す場合は、より大きいモデルの訳文が保存してあれば(パソコンで訳して共有したものなど)、それを使う。
+      const fallback = translator.settings.kind === 'browser' ? largerModelIds(connected.info.modelId) : []
+      session.startTranslation(connected.backend, connected.info, cache, entries, fallback)
       setTranslatedGlossary(signature)
     } catch (error) {
       setTranslationError(messageOf(error))
     } finally {
       setStartingTranslation(false)
+    }
+  }
+
+  /**
+   * 開いている PDF の訳文から、「読みやすい表示」の記事のデータを作り、このブラウザに保存する。
+   * ほかの端末と共有する設定の場合は、少し待ってから共有先へ送られる。レイアウト検出が切り替わった場合は、null を返す。
+   */
+  async function buildReader(current: Opened, onProgress?: (done: number, total: number) => void): Promise<ReaderDocument | null> {
+    const input = await current.session.collectReaderInput()
+    if (!input) return null
+    const document = await buildReaderDocument(current.document, { id: current.id, modelId: modelIdRef.current, ...input }, onProgress)
+    await readerStore.put(document).catch((error: unknown) => console.warn('[reader] 記事のデータを保存できませんでした:', error))
+    requestSync()
+    void historyStore.list().then(setHistory).catch(() => undefined)
+    return document
+  }
+
+  /** 開いている PDF を、「読みやすい表示」で開く。訳文があれば、いまの訳文から作り直す。 */
+  async function openReaderForOpened(): Promise<void> {
+    const current = openedRef.current
+    if (!current) return
+    setReader({ state: 'loading', message: '読みやすい表示を用意しています…' })
+    try {
+      let document: ReaderDocument | null = null
+      if (detectorRef.current && hasTranslations) {
+        document = await buildReader(current, (done, total) =>
+          setReader({ state: 'loading', message: `読みやすい表示を用意しています… ${done} / ${total} ページ分の図と数式を切り抜きました` }),
+        )
+      }
+      document ??= (await loadReaderDocument(current.id)) ?? null
+      if (openedRef.current !== current) return
+      if (!document) {
+        setReader({ state: 'error', message: 'この PDF は、まだ訳していません。訳し終えると、読みやすい表示を作れます。' })
+        return
+      }
+      setReader({ state: 'open', document, name: current.name })
+    } catch (error) {
+      setReader({ state: 'error', message: `読みやすい表示を用意できませんでした: ${messageOf(error)}` })
     }
   }
 
@@ -333,8 +463,8 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
           pixelWidth: painted.canvas.width,
           pixelHeight: painted.canvas.height,
           // 画面の上の大きさを倍率で割ると、もとの PDF のページの大きさ(ポイント)になる。
-          width: painted.cssWidth / scale,
-          height: painted.cssHeight / scale,
+          width: painted.cssWidth / scaleRef.current,
+          height: painted.cssHeight / scaleRef.current,
         })
         // 画像のメモリを、すぐに手放す。
         painted.canvas.width = 0
@@ -450,17 +580,21 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     return session.subscribe(check)
   }, [opened])
 
-  // 履歴の一覧を読む。
+  // 履歴の一覧を読む。ほかの端末との共有で履歴が変わった場合は、読み直す。
   useEffect(() => {
-    historyStore
-      .list()
-      .then(setHistory)
-      .catch(() => undefined)
+    const read = () => {
+      historyStore
+        .list()
+        .then(setHistory)
+        .catch(() => undefined)
+    }
+    read()
+    return subscribeSyncData(read)
   }, [])
 
   /** 履歴から選んだ PDF を開く。 */
   const openFromHistory = useCallback(
-    (entry: HistoryEntry) => {
+    (entry: ListedHistoryEntry) => {
       onSelectHistory()
       void openData(
         entry.name,
@@ -469,11 +603,32 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
           if (!data) throw new Error('履歴に、この PDF のファイルがありません')
           return data
         },
-        `${entry.name} を履歴から開いています…`,
+        entry.remote ? `${entry.name} を、ほかの端末と共有している場所から受け取っています…` : `${entry.name} を履歴から開いています…`,
       )
     },
     [openData, onSelectHistory],
   )
+
+  /**
+   * 履歴から選んだ PDF を、「読みやすい表示」で開く。PDF のファイルは開かない。
+   * 記事のデータが、この端末に無い(または、共有先のほうが新しい)場合は、共有先から受け取る。
+   */
+  function openReaderFromHistory(entry: ListedHistoryEntry): void {
+    onSelectHistory()
+    setReader({ state: 'loading', message: `${displayName(entry)} の、読みやすい表示を用意しています…` })
+    loadReaderDocument(entry.id)
+      .then((document) => {
+        if (document) setReader({ state: 'open', document, name: displayName(entry) })
+        else setReader({ state: 'error', message: 'この PDF の、読みやすい表示のデータがありません。' })
+      })
+      .catch((error: unknown) => setReader({ state: 'error', message: `読みやすい表示を用意できませんでした: ${messageOf(error)}` }))
+  }
+
+  /** 履歴から選んだ PDF を、PDF の表示で開く。「読みやすい表示」は閉じる。 */
+  function openPdfFromHistory(entry: ListedHistoryEntry): void {
+    setReader({ state: 'closed' })
+    openFromHistory(entry)
+  }
 
   function removeFromHistory(id: string): void {
     historyStore
@@ -509,6 +664,16 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
     opened ? opened.session.getProgress : noProgress,
   )
   const times = progress.detectTimes
+  const detectedPages = times.length
+  // 最初のページの検出が終わったら、「これから試す動かし方」の記録を消す。ページが閉じなかった、ということである。
+  useEffect(() => {
+    if (detectedPages > 0) clearAttempt()
+  }, [detectedPages])
+  // ページを自分で閉じた場合や、読み込み直した場合は、ページが閉じた(落ちた)とはみなさない。
+  useEffect(() => {
+    window.addEventListener('pagehide', clearAttempt)
+    return () => window.removeEventListener('pagehide', clearAttempt)
+  }, [])
   const detector = detectorState.state === 'ready' ? detectorState.detector : null
   const hasTranslations = progress.done > 0 || progress.failed > 0 || progress.kept > 0
   /** 翻訳を始めたあとで、用語集が変わっている場合に true。 */
@@ -523,10 +688,30 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
   useEffect(() => {
     if (!opened || DEBUG || autoStarted.current === opened.session) return
     autoStarted.current = opened.session
+    const { settings } = translator
+    if (settings.kind === 'browser' && getEngineState().phase !== 'ready' && !isEngineModelCached(browserEngineConfig(settings))) {
+      setWaitingForModel(true)
+      return
+    }
     void startTranslation()
     // 開いた PDF が替わったときだけ動かす。
   }, [opened])
 
+  // 訳し終えたら、「読みやすい表示」の記事のデータを作っておく。ほかの端末と共有する設定の場合に限る。
+  // スマホは、これを受け取って表示するだけで読める(PDF の解析も、翻訳のモデルも要らない)。
+  const preparedAll = opened !== null && progress.preparedPages >= opened.document.numPages
+  useEffect(() => {
+    if (!opened || !preparedAll || progress.translating || progress.stopped || progress.done === 0) return
+    if (!isSyncReady(getSyncSettings()) || !detectorRef.current) return
+    const signature = `${opened.id}:${progress.done}:${progress.kept}:${progress.failed}:${translatedGlossary ?? ''}`
+    if (builtReader.current === signature) return
+    builtReader.current = signature
+    buildReader(opened).catch((error: unknown) => console.warn('[reader] 記事のデータを作れませんでした:', error))
+    // 翻訳の状態が変わったときだけ動かす。
+  }, [opened, preparedAll, progress.translating, progress.stopped, progress.done, progress.kept, progress.failed, translatedGlossary])
+
+  /** 狭い画面(スマホ)では、履歴から選んだときに、「読みやすい表示」を先に開く。 */
+  const preferReader = window.innerWidth <= NARROW_SCREEN_WIDTH
   const summary = opened && (progress.translating || hasTranslations) ? describeProgress(progress, opened.document.numPages) : null
   /** 操作の帯の下に出す、状態の表示。出すものが無ければ、行そのものを出さない。 */
   const statusNodes: ReactNode[] = []
@@ -539,6 +724,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
       </span>,
     )
   }
+  if (detectorNote) statusNodes.push(<span key="detector-note">{detectorNote} </span>)
   if (detectorState.state === 'error') {
     statusNodes.push(
       <span key="detector-error" className="error">
@@ -646,13 +832,31 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
               <ul>
                 {history.map((entry) => (
                   <li key={entry.id} className={opened?.id === entry.id ? 'current' : undefined}>
-                    <button type="button" className="history-open" title={displayName(entry)} onClick={() => openFromHistory(entry)} aria-current={opened?.id === entry.id ? 'true' : undefined}>
+                    <button
+                      type="button"
+                      className="history-open"
+                      title={displayName(entry)}
+                      onClick={() => (entry.reader && preferReader ? openReaderFromHistory(entry) : openPdfFromHistory(entry))}
+                      aria-current={opened?.id === entry.id ? 'true' : undefined}
+                    >
                       <span className="history-name">{displayName(entry)}</span>
                       <span className="status">
                         {entry.title !== undefined && `${entry.name}・`}
                         {entry.pages} ページ・{formatBytes(entry.bytes)}・{formatTime(entry.openedAt)}
+                        {entry.remote && '・ほかの端末で開いた PDF(開くときに受け取ります)'}
                       </span>
                     </button>
+                    {/* 押したときに開かなかったほうの表示で開く。 */}
+                    {entry.reader && (
+                      <button
+                        type="button"
+                        className="history-alternate"
+                        onClick={() => (preferReader ? openPdfFromHistory(entry) : openReaderFromHistory(entry))}
+                        title={preferReader ? 'PDF の表示で開く' : '読みやすい表示(上から順に読める記事の形)で開く'}
+                      >
+                        {preferReader ? 'PDF' : '記事'}
+                      </button>
+                    )}
                     <button type="button" className="history-remove" onClick={() => removeFromHistory(entry.id)} aria-label={`${displayName(entry)} を履歴から消す`} title="履歴から消す(保存してある訳文は残ります)">
                       ×
                     </button>
@@ -660,13 +864,35 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
                 ))}
               </ul>
             )}
-            <p className="status">PDF のファイルは、このブラウザの中に保存しています。</p>
+            <p className="status">
+              PDF のファイルは、このブラウザの中に保存しています。「端末の間の共有」を有効にしている場合は、共有先にも保存します。
+            </p>
           </section>,
           historySlot,
         )}
 
+      {reader.state !== 'closed' && (
+        <section className="panel">
+          <div className="toolbar">
+            <strong className="reader-name">{reader.state === 'open' ? reader.name : '読みやすい表示'}</strong>
+            <span className="toolbar-end">
+              <button type="button" onClick={() => setReader({ state: 'closed' })}>
+                {opened ? 'PDF の表示に戻る' : '閉じる'}
+              </button>
+            </span>
+          </div>
+          {reader.state === 'loading' && (
+            <p className="status" role="status">
+              {reader.message}
+            </p>
+          )}
+          {reader.state === 'error' && <p className="error">{reader.message}</p>}
+          {reader.state === 'open' && <ReaderView document={reader.document} />}
+        </section>
+      )}
+
       {opened && (
-        <>
+        <div hidden={reader.state !== 'closed'}>
           <section className="panel toolbar">
             {progress.translating ? (
               <button type="button" onClick={() => opened.session.stopTranslation()}>
@@ -674,9 +900,15 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
               </button>
             ) : (
               // 翻訳は、PDF を開いたときに自動で始まる。ボタンは、やり直す理由があるときだけ出す。
-              (DEBUG || needsRestart) && (
+              (DEBUG || needsRestart || waitingForModel) && (
                 <button type="button" className="primary" onClick={() => void startTranslation()} disabled={startingTranslation}>
-                  {DEBUG ? 'この PDF を翻訳する' : glossaryChanged ? '訳し直す' : '翻訳を再開'}
+                  {DEBUG
+                    ? 'この PDF を翻訳する'
+                    : waitingForModel
+                      ? `翻訳する(はじめに、翻訳のモデル ${BROWSER_MODEL_FILE_SIZES[translator.settings.browserSize]} を取得します)`
+                      : glossaryChanged
+                        ? '訳し直す'
+                        : '翻訳を再開'}
                 </button>
               )
             )}
@@ -692,7 +924,11 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
             </label>
             <label>
               倍率{' '}
-              <select value={scale} onChange={(event) => setScale(Number(event.target.value))}>
+              <select
+                value={scaleSetting}
+                onChange={(event) => setScaleSetting(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}
+              >
+                <option value="fit">幅に合わせる</option>
                 {SCALES.map((value) => (
                   <option key={value} value={value}>
                     {Math.round(value * 100)}%
@@ -703,6 +939,13 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
             <span className="toolbar-end">
               <button type="button" onClick={onOpenGlossary}>
                 用語集({glossary.entries.length} 語)
+              </button>
+              <button
+                type="button"
+                onClick={() => void openReaderForOpened()}
+                title="訳文を、上から順に読める記事の形で表示します。図や数式は、ページから切り抜いた画像で入ります"
+              >
+                読みやすい表示
               </button>
               <button type="button" onClick={() => void openComparison()} disabled={compare.state === 'loading'}>
                 モデルごとの訳文を比べる
@@ -812,7 +1055,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
 
           {/* 比べる画面を開いている間も、ページの描画や翻訳の状態を保つため、隠すだけにする。 */}
           <div hidden={compare.state === 'ready'}>
-            <div ref={pagesRef} className={sideBySide ? 'pages side-by-side' : 'pages'}>
+            <div ref={setPagesElement} className={sideBySide ? 'pages side-by-side' : 'pages'}>
               {Array.from({ length: opened.document.numPages }, (_, index) => {
                 // PDF を開き直したときに、前の PDF の描画や解析結果を引き継がない。
                 const key = `${opened.document.fingerprints[0] ?? opened.name}-${index + 1}`
@@ -848,7 +1091,7 @@ export function PdfViewer({ onOpenGlossary, historySlot, onSelectHistory }: Prop
               })}
             </div>
           </div>
-        </>
+        </div>
       )}
     </div>
   )

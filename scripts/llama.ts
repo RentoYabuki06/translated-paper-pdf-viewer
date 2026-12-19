@@ -21,7 +21,7 @@ import {
   isModelSize,
   MODEL_SIZES,
 } from './lib/llamaArgs.ts'
-import { yarnRangeArguments } from './lib/yarn.ts'
+import { yarnRangeArguments } from '../src/translate/yarn.ts'
 
 const EXECUTABLE = process.env.LLAMA_SERVER ?? 'llama-server'
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { yarnRangeArguments } from '../../scripts/lib/yarn.ts'
+import { yarnRangeArguments } from '../../src/translate/yarn.ts'
 
 // pfnet/plamo-3-translate-2b-GGUF の Q4_K_M から読み取った値(2026-11-14 に確認)。
 const PLAMO3_2B = {

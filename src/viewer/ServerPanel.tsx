@@ -1,13 +1,14 @@
 /**
  * 翻訳サーバーの設定と、接続の状態を確かめる画面。
  *
- * 翻訳を依頼するソフト(llama-server か Ollama)と、その URL を選ぶ。
+ * 翻訳を依頼するソフト(llama-server か Ollama)と、その URL を選ぶ。または、このブラウザの中でモデルを動かす。
  * 「接続を確かめる」で、モデルの名前、同時に処理できる依頼の数、1 件の依頼で使える長さを表示する。
  * うまくいかない場合は、確かめる点を案内する。
  */
 
 import { MAX_OLLAMA_PARALLEL } from '../translate/settings.ts'
 import type { BackendKind } from '../translate/settings.ts'
+import { BrowserEnginePanel } from './BrowserEnginePanel.tsx'
 import { useTranslator } from './translatorContext.ts'
 
 const KINDS: { kind: BackendKind; label: string; description: string }[] = [
@@ -21,6 +22,12 @@ const KINDS: { kind: BackendKind; label: string; description: string }[] = [
     label: 'Ollama',
     description:
       'すでに Ollama を使っている場合の、代わりの依頼先です。PLaMo 3 Translate のモデルを、Ollama に入れておく必要があります(入れ方は、README の「Ollama を使う場合」)。',
+  },
+  {
+    kind: 'browser',
+    label: 'このブラウザの中',
+    description:
+      '翻訳サーバーを使わず、このブラウザの中でモデルを動かします。パソコンが起動していないときに、スマホだけで訳す場合に使います。llama-server より遅くなります。',
   },
 ]
 
@@ -36,6 +43,7 @@ const HINTS: Record<BackendKind, string[]> = {
     'モデルの名前が、ollama list に表示される名前と同じかを確かめます。',
     'URL のポート番号を確かめます。Ollama の既定は http://127.0.0.1:11434 です。',
   ],
+  browser: ['ページを読み込み直してから、もう一度確かめます。'],
 }
 
 export function ServerPanel() {
@@ -44,7 +52,7 @@ export function ServerPanel() {
 
   return (
     <>
-      <p>翻訳を依頼するソフトと、その URL を設定します。設定は、このブラウザに保存されます。</p>
+      <p>翻訳を依頼する先を設定します。設定は、このブラウザに保存されます。</p>
 
       <section className="panel">
         <fieldset className="choices">
@@ -61,7 +69,9 @@ export function ServerPanel() {
         </fieldset>
       </section>
 
-      {settings.kind === 'llama-server' ? (
+      {settings.kind === 'browser' ? (
+        <BrowserEnginePanel />
+      ) : settings.kind === 'llama-server' ? (
         <section className="panel">
           <label htmlFor="llama-server-url">llama-server の URL</label>
           <input

@@ -98,11 +98,27 @@ function createTextlessFilter(page: PDFPageProxy, hideRulesIn: readonly Rect[]):
 }
 
 /**
+ * canvas 1 枚の画素数の上限。iPhone のブラウザは、これを超える canvas を描けない(約 1,677 万画素)。
+ * 画素数は、そのままメモリの使用量になる(1 画素 4 バイト)ので、端末によらず、この上限に収める。
+ */
+export const MAX_CANVAS_PIXELS = 16_777_216
+
+/**
+ * canvas の画素数が上限に収まるように、画素数を決める倍率を下げる。収まっている場合は、そのまま返す。
+ * width と height は、ページの大きさ(ポイント)。scale は、表示の倍率。
+ */
+export function cappedOutputScale(width: number, height: number, scale: number, outputScale: number): number {
+  const pixels = width * height * (scale * outputScale) ** 2
+  return pixels > MAX_CANVAS_PIXELS ? outputScale * Math.sqrt(MAX_CANVAS_PIXELS / pixels) : outputScale
+}
+
+/**
  * ページを描画する。canvas の画素数は、画面の解像度(devicePixelRatio)に合わせる。
  * 表示上の大きさ(CSS)は、呼び出し側で決める。
  */
 export function renderPage(page: PDFPageProxy, canvas: HTMLCanvasElement, options: RenderOptions): RenderTask {
-  const outputScale = options.outputScale ?? (globalThis.devicePixelRatio || 1)
+  const base = page.getViewport({ scale: 1 })
+  const outputScale = cappedOutputScale(base.width, base.height, options.scale, options.outputScale ?? (globalThis.devicePixelRatio || 1))
   const viewport = page.getViewport({ scale: options.scale * outputScale })
   canvas.width = Math.floor(viewport.width)
   canvas.height = Math.floor(viewport.height)

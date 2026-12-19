@@ -1,5 +1,6 @@
 /**
- * llama-server に渡す、位置符号化(YaRN)の補正オプションを計算する。
+ * llama.cpp に渡す、位置符号化(YaRN)の補正値を計算する。
+ * llama-server の起動(scripts/llama.ts)と、ブラウザの中での推論(browserEngine.ts)の両方が使う。
  *
  * 背景: PLaMo 3 の GGUF は `yarn_truncate = false` を指定しており、補正を掛ける次元の範囲が
  * 小数(2B では 13.96 から 30.02)になる。llama.cpp はこの指定をまだ反映せず、範囲を整数へ
@@ -25,30 +26,37 @@ function toNumber(value: unknown): number | undefined {
 }
 
 /** Python の `%.8g` と同じく、有効数字 8 桁で表し、末尾の 0 を落とす。 */
-function formatBeta(value: number): string {
-  return String(Number(value.toPrecision(8)))
+function roundBeta(value: number): number {
+  return Number(value.toPrecision(8))
+}
+
+/** 補正値。llama.cpp の yarn_beta_fast と yarn_beta_slow に渡す。 */
+export interface YarnBetas {
+  betaFast: number
+  betaSlow: number
 }
 
 /**
- * GGUF の情報から `--yarn-beta-fast` と `--yarn-beta-slow` の引数を作る。
- * 補正が不要な場合と、必要な情報が欠けている場合は空の配列を返す。
+ * GGUF の情報から、補正値を求める。
+ * 補正が不要な場合と、必要な情報が欠けている場合は null を返す。
+ * 値は、PFN 公式 CLI と同じく、有効数字 8 桁に丸める。
  */
-export function yarnRangeArguments(metadata: GgufMetadata): string[] {
+export function yarnRangeBetas(metadata: GgufMetadata): YarnBetas | null {
   const values = metadata as Readonly<Record<string, unknown>>
   const architecture = values['general.architecture']
-  if (typeof architecture !== 'string') return []
+  if (typeof architecture !== 'string') return null
 
   const scaling = `${architecture}.rope.scaling.`
-  if (values[`${scaling}type`] !== 'yarn') return []
+  if (values[`${scaling}type`] !== 'yarn') return null
   // 指定が無い場合の既定は「整数に丸める」であり、llama.cpp の動作と一致するので補正は要らない。
-  if (values[`${scaling}yarn_truncate`] !== false) return []
+  if (values[`${scaling}yarn_truncate`] !== false) return null
 
   const dimensions =
     toNumber(values[`${architecture}.rope.dimension_count`]) ??
     toNumber(values[`${architecture}.attention.key_length`])
   const original = toNumber(values[`${scaling}original_context_length`])
   const base = toNumber(values[`${architecture}.rope.freq_base`])
-  if (!dimensions || !original || !base) return []
+  if (!dimensions || !original || !base) return null
 
   const betaFast = toNumber(values[`${scaling}yarn_beta_fast`]) ?? 32
   const betaSlow = toNumber(values[`${scaling}yarn_beta_slow`]) ?? 1
@@ -60,9 +68,19 @@ export function yarnRangeArguments(metadata: GgufMetadata): string[] {
   // 境界を最も近い整数のわずかに内側へ寄せる。llama.cpp の切り捨てと切り上げが、その整数に落ちる。
   const low = Math.round(boundary(betaFast)) + 0.001
   const high = Math.round(boundary(betaSlow)) - 0.001
-  if (!(low > 0 && low < high)) return []
+  if (!(low > 0 && low < high)) return null
 
   // 上の式の逆算。次元の境界から beta を求める。
   const betaOf = (dimension: number) => original / (2 * Math.PI * Math.exp(dimension / scale))
-  return ['--yarn-beta-fast', formatBeta(betaOf(low)), '--yarn-beta-slow', formatBeta(betaOf(high))]
+  return { betaFast: roundBeta(betaOf(low)), betaSlow: roundBeta(betaOf(high)) }
+}
+
+/**
+ * GGUF の情報から `--yarn-beta-fast` と `--yarn-beta-slow` の引数を作る。
+ * 補正が不要な場合と、必要な情報が欠けている場合は空の配列を返す。
+ */
+export function yarnRangeArguments(metadata: GgufMetadata): string[] {
+  const betas = yarnRangeBetas(metadata)
+  if (!betas) return []
+  return ['--yarn-beta-fast', String(betas.betaFast), '--yarn-beta-slow', String(betas.betaSlow)]
 }

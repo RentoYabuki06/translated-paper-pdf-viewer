@@ -2,11 +2,12 @@
  * 用語集を持ち、配下の画面の部品に渡す。
  */
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { checkRows, loadGlossary, saveGlossary } from '../translate/glossary.ts'
 import type { RowProblem } from '../translate/glossary.ts'
 import type { GlossaryEntry } from '../translate/pfml3.ts'
+import { requestSync, subscribeSyncData } from '../sync/manager.ts'
 import { GlossaryContext } from './glossaryContext.ts'
 
 interface GlossaryState {
@@ -28,7 +29,21 @@ export function GlossaryProvider({ children }: { children: ReactNode }) {
   const setRows = useCallback((rows: readonly GlossaryEntry[]) => {
     saveGlossary(rows)
     setState((previous) => stateFor(rows, previous))
+    // ほかの端末と共有する設定の場合は、少し待ってから送る。
+    requestSync()
   }, [])
+
+  // ほかの端末の用語集に置き換わった場合は、読み直す。
+  useEffect(
+    () =>
+      subscribeSyncData(() => {
+        setState((previous) => {
+          const rows = loadGlossary()
+          return JSON.stringify(rows) === JSON.stringify(previous.rows) ? previous : stateFor(rows, previous)
+        })
+      }),
+    [],
+  )
 
   const value = useMemo(() => ({ ...state, setRows }), [state, setRows])
   return <GlossaryContext.Provider value={value}>{children}</GlossaryContext.Provider>

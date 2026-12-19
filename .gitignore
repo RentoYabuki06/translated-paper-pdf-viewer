@@ -15,3 +15,7 @@ dist/
 # OS とエディタの生成物
 .DS_Store
 *.log
+
+# Cloudflare の、手元での実行用のデータと、手元だけで使う合言葉
+.wrangler/
+.dev.vars

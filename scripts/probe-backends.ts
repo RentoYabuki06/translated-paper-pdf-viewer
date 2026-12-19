@@ -6,7 +6,7 @@
  * 訳文が違えば、依頼先の間で、計算のどこかが違っている。
  *
  * 入力は、実験用の文をつないだ段落で、文の数を変えて長さを変える。
- * 位置符号化の補正(scripts/lib/yarn.ts)の有無による違いは、短い入力では出ないことがある。
+ * 位置符号化の補正(src/translate/yarn.ts)の有無による違いは、短い入力では出ないことがある。
  *
  * 使い方:
  *   npm run probe:backends -- --llama http://127.0.0.1:8080 --ollama-model plamo-3-translate-2b
