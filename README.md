@@ -61,6 +61,28 @@ npm run dev
 - `npm run model` は、起動のたびにモデルの情報を Hugging Face から読みます。そのため、起動するときはインターネット接続が要ります。取得済みのモデルのファイルは、取り直しません。
 - 止めるときは、それぞれのターミナルで Ctrl+C を押します。
 
+## ターミナルだけで翻訳して PDF にする(`npm run translate`)
+
+ブラウザを手で操作せずに、1 コマンドで PDF を訳して保存できます。
+Vite の開発サーバーとヘッドレスの Chrome を自動で起動し、画面の操作(PDF を開く、翻訳する、PDF として保存する)を代わりに行います。
+翻訳の処理はブラウザ版と同じコードなので、訳文と見た目も同じです。終わると、Vite もブラウザも自動で止まります。
+
+```bash
+npm run translate -- ~/Downloads/論文.pdf                         # 論文_ja.pdf を、元の PDF と同じフォルダーに保存
+npm run translate -- 論文.pdf --out ~/Documents                   # 保存先のフォルダーを指定
+npm run translate -- 論文.pdf --side-by-side                      # 原文と訳文を並べた 論文_en-ja.pdf
+npm run translate -- 論文.pdf --model plamo-3-translate-8b        # Ollama のモデルを変える(ollama list の名前)
+npm run translate -- 論文.pdf --backend llama-server --llama-url http://127.0.0.1:8081
+```
+
+前提は、Ollama(または llama-server)が動いていることと、Google Chrome が入っていることです。
+既定の依頼先は、`http://127.0.0.1:11434` の Ollama とモデル `plamo-3-translate-2b` です。
+そのほかのオプションは `npm run translate -- --help` で見られます(`--parallel`、`--port`、`--chrome-path`、`--headed`)。
+うまくいかないときは、環境変数 `TRANSLATE_DEBUG=1` を付けると、ブラウザのコンソールと通信の失敗が表示されます。
+
+- ヘッドレスの Chrome は、毎回新しいプロファイルで起動します。そのため、訳文の保存(IndexedDB)は引き継がれず、レイアウト検出のモデル(130.5 MB)も毎回取得し直します。
+- 訳文はこのコマンドの中だけに残り、ふだん使うブラウザの履歴には入りません。
+
 ## このアプリについて
 
 英語の論文 PDF を、ページのレイアウトを保ったまま日本語で読むための、ブラウザで動くアプリです。
